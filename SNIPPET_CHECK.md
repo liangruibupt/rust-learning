@@ -100,12 +100,12 @@
 | 07 | #10 `# crates/core/Cargo.toml 追加` | 跳过：非 Rust 代码（Cargo.toml/shell/YAML/目录树） | 无 |
 | 07 | #11 `// crates/core/benches/wc.rs` | criterion 0.5：`cargo bench --no-run` 通过 | 无 |
 | 07 | #12 `cargo bench                             ` | 跳过：非 Rust 代码（Cargo.toml/shell/YAML/目录树） | 无 |
-| 07 | #13 `use std::ffi::CString;` | 编译通过（链接 libc） | 无 |
+| 07 | #13 `use std::ffi::CString;` | 2021 写法编译通过；页内新增 2024 写法（unsafe extern / #[unsafe(no_mangle)]）已用 --edition 2024 编译并运行通过 | 无 |
 | 07 | #14 `# Cargo.toml` | 跳过：非 Rust 代码（Cargo.toml/shell/YAML/目录树） | 无 |
 | 07 | #15 `// src/lib.rs` | cdylib 编译通过 | 无 |
 | 07 | #16 `// JDK 22+（Foreign Function & Memory API` | 跳过：非 Rust 代码（java） | 无 |
 | 07 | #17 `import ctypes` | 跳过：非 Rust 代码（python） | 无 |
-| 07 | #18 `use std::ffi::CString;` | 编译通过（链接 libc） | 无 |
+| 07 | #18 `use std::ffi::CString;` | 编译通过（2021，链接 libc） | 无 |
 | 07 | #19 `[package]` | 跳过：非 Rust 代码（Cargo.toml/shell/YAML/目录树） | 无 |
 | 07 | #20 `cargo package --list          # 看哪些文件会被打` | 跳过：非 Rust 代码（Cargo.toml/shell/YAML/目录树） | 无 |
 | 07 | #21 `# 命令` | 跳过：非 Rust 代码（Cargo.toml/shell/YAML/目录树） | 无 |

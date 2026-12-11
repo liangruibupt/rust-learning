@@ -7,3 +7,6 @@ venv/
 *.so
 *.log
 node_modules/
+.cargo-target/
+.pytest_cache/
+bench/data/

@@ -71,6 +71,14 @@ python3 -m http.server 8000 --bind 127.0.0.1
 - 页面里标为“经验值，仅供参考”的内容是作者判断，不是基准测试结论。
 - 页面 12 的难度评分与工作量计算器使用作者设定的假设，不来自调研，只用来讨论数量级。
 
+## 发布
+
+仓库是纯静态站点，没有构建步骤。在 GitHub 仓库的 Settings → Pages 中选择 `main` 分支、根目录 `/` 即可发布，页面地址见上方“在线阅读”。推送前先在本地预览确认页面正常，并确认实验产物（`target/`、`.cargo-target/`、`bench/data/`）没有被提交。
+
+## 验证环境
+
+verified on：rustc 1.100.1，Python 3.13.5，Apple M1 Pro。
+
 ## License
 
 [MIT](LICENSE)
