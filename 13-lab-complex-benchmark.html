@@ -9,7 +9,7 @@
 .p13-legend{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;margin:6px 0}
 .p13-legend i{display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:5px;vertical-align:-1px}
 .p13-chart{border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:10px;margin:10px 0;overflow-x:auto}
-.p13-chart svg{display:block;max-width:100%;height:auto}
+.p13-chart svg{display:block;min-width:560px;max-width:none;height:auto}
 .p13-chart text{fill:var(--fg);font-size:12px}
 .p13-chart .p13-ax{stroke:var(--line)}
 .p13-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}
@@ -153,10 +153,10 @@ python bench/run_bench.py &amp;&amp; python bench/make_tables.py</code></pre>
 <ul>
 <li><b>加速只有约 3 倍，不是几十倍。</b>Rust 版为了与 Python 语义逐条对齐，用 <code>serde_json::Value</code> 动态解析（每个节点一次堆分配），聚合里也大量用 <code>String</code> 作键。这是故意不做的调优，见练习 2。</li>
 <li><b>B 与 C 几乎一样快。</b>两个热点阶段已经在 Rust，剩下的 rank 和 serialize 在 Python 里只占 B 端到端的约 5%。“只迁热点”的收益上限就是这样体现的。</li>
-<li><b>内存没有同比下降。</b>Rust 的每条订单有 5 个 <code>String</code>，每个都是一次堆分配加 24 字节头；50 万行时 C 的峰值只比 A 低约 11%。</li>
+<li><b>内存没有同比下降。</b>Rust 的每条订单有 5 个 <code>String</code>，每个都是一次堆分配加 24 字节头；50 万行时 C 的峰值只比 A 低约 11%。10 万行时三者差在 ±20% 以内，评审短跑里 B 反而低于 A，所以不要对 B 与 A 的内存方向下结论。</li>
 <li><b>峰值 RSS 是整个子进程（预热 + 重复）的最大值</b>，不是单次运行的增量；空 Python 进程基线约 15 MB。</li>
 </ul>
-<div class="note"><b>噪声：</b>开跑时机器 load average 是 51 / 80 / 57（10 核，有别的任务并行），所以绝对耗时偏保守。每个变体内部 5 次重复的跨度很窄，但只跑了一轮，没有显著性检验，没有固定频率或隔离核。把比值当量级参考，不要当精确结论。</div>
+<div class="note"><b>噪声：</b>开跑时机器 load average 是 51.5 / 80.4 / 56.9（10 核，有别的任务并行），所以绝对耗时偏保守。每个变体内部 5 次重复的跨度很窄，但只跑了一轮，没有显著性检验，没有固定频率或隔离核。把比值当量级参考，不要当精确结论。</div>
 
 <h2>5. 迁移工作量与难度复盘</h2>
 <table class="p13-kv">
@@ -251,6 +251,7 @@ def _length(v, r):
 <li>成本在语义对齐与边界设计：先写边角 fixture 与 golden，数据留在 Rust 内存里。</li>
 </ul>
 <p>下一步：回到 <a href="08-practice-migration-strategy.html">08 迁移策略</a>，用本页的实测数据与工作量记录重新填一遍“该不该迁”的决策清单。</p>
+<p><a href="index.html">← 返回课程目录</a></p>
 </main>
 <script src="assets/common.js"></script>
 <script>
@@ -367,7 +368,7 @@ const P13_DATA = {"meta":{"date":"2026-12-11 08:53:43 +0800","machine":"Apple M1
   const m = D.meta;
   document.getElementById('p13-env').innerHTML = '<b>测量条件：</b>' + m.date + '；' + m.machine + '；' + m.os + '；Python ' + m.python + '；' + m.rustc +
     '；release 构建（opt-level 3、lto、codegen-units 1）；每个变体每个规模在独立子进程内预热 ' + m.warmup + ' 次、计时 ' + m.repeats +
-    ' 次，取中位数；峰值内存取子进程 ru_maxrss。开跑时 load average：' + m.loadavg_at_start.map(x => x.toFixed(0)).join(' / ') + '。';
+    ' 次，取中位数；峰值内存取子进程 ru_maxrss。开跑时 load average：' + m.loadavg_at_start.map(x => x.toFixed(1)).join(' / ') + '。';
 
   const host = document.getElementById('p13-sizes');
   D.sizes.forEach((s, i) => {

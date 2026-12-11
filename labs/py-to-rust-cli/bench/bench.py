@@ -72,7 +72,10 @@ def main():
     rust = rust_bin()
     py = [sys.executable, str(PY_CLI)]
     big = make_data(a.rows)
-    rustc = subprocess.run(["rustc", "--version"], capture_output=True, text=True).stdout.strip()
+    try:
+        rustc = subprocess.run(["rustc", "--version"], capture_output=True, text=True).stdout.strip()
+    except FileNotFoundError:
+        sys.exit("rustc not found in PATH; add ~/.cargo/bin to PATH (export PATH=\"$HOME/.cargo/bin:$PATH\")")
     print(f"python  : {platform.python_version()} ({sys.executable})")
     print(f"rustc   : {rustc or 'unknown'}")
     print(f"machine : {platform.system()} {platform.machine()}, {os.cpu_count()} logical CPUs")

@@ -79,7 +79,7 @@ input.p12-num{width:90px}
 <ul>
 <li><b>迁了什么</b>：数据校验与序列化的核心逻辑改由 Rust 的 pydantic-core 执行，经 PyO3 暴露给 Python；用户仍写 Python 模型。</li>
 <li><b>策略</b>：“Python 接口 + Rust 内核”。保留库的公开形态，替换内部实现。代价是 v2 对 v1 有不兼容的 API 变化，官方提供了迁移指南。</li>
-<li><b>已报告的数字（项目方自报，未独立验证）</b>：pydantic-core 的 README 称约比 v1 快 17 倍（取决于基准）；项目方在宣传中常见的区间是 4–50 倍。具体倍数随工作负载差异很大，请用你自己的模型实测。</li>
+<li><b>已报告的数字（项目方自报，未独立验证）</b>：项目方在 v2 alpha 公告中给出的区间是 5–50 倍；另有旧版 pydantic-core README 的转述称“约 17 倍”，当前上游 README 未能核实，仅作旧资料参考。具体倍数随工作负载差异很大，请用你自己的模型实测。</li>
 <li><b>坑</b>：行为差异（严格模式 / 宽松模式、校验器写法）会让下游代码改动；加速只作用于校验这一段，端到端收益取决于它占多大比例（见第 08 页 Amdahl 估算）。</li>
 </ul></div>
 
@@ -98,7 +98,7 @@ input.p12-num{width:90px}
 <span class="p12-tag">新建 / 增量采用</span>
 <ul>
 <li><b>Firecracker</b>：面向 Serverless 的开源虚拟机监视器，Rust 编写，NSDI 2020 论文介绍。它是新建组件，不是对已有 VMM 的迁移。第三方研究报告（arXiv）称其约 5 万行 Rust；该规模数字来自第三方，未验证。</li>
-<li><b>Android</b>：Google 的做法是“新代码优先用内存安全语言”，不去重写全部旧 C/C++。其博客称在 2025 年数据中，内存安全漏洞首次降到全部漏洞的 20% 以下。本页没有在本机核对原文细节，请以来源页为准。</li>
+<li><b>Android</b>：Google 的做法是“新代码优先用内存安全语言”，不去重写全部旧 C/C++。其博客称在 2025 年数据中，内存安全漏洞首次降到全部漏洞的 20% 以下。“2025 年数据低于 20%”出自 blog.google 的《Rust in Android: move fast and fix things》，而不是 2024-09 的那篇。</li>
 <li><b>启示</b>：“只对新增模块用 Rust、旧代码保持原样”是风险最低的采用方式之一。Linux 内核引入 Rust 同样走“新增驱动先行”的路线，本页未检索其数字，不引用。</li>
 </ul></div>
 
@@ -198,7 +198,7 @@ input.p12-num{width:90px}
 <div class="note">如果上面估算中“规则引擎占 70%”被 profile 推翻（比如实际只占 15%），整个迁移的理由消失，应该回到第 08 页的向导，先优化数据库访问。</div>
 
 <h3>用 Rust 写打分逻辑（可选阅读）</h3>
-<p>框架本质是几行代码。下面的 Rust 实现了档位判断，包含“一票否决”规则。本页的代码写作时没有在本机编译（本机无 cargo），请自行用 <code>cargo run</code> 验证。</p>
+<p>框架本质是几行代码。下面的 Rust 实现了档位判断，包含“一票否决”规则。这段代码已用 rustc 1.100.1（<code>--edition 2021</code>）编译并运行通过；也可以自行用 <code>cargo run</code> 验证。</p>
 <pre><code>#[derive(Debug, PartialEq)]
 enum Tier { A, B, C, D }
 
@@ -274,10 +274,10 @@ fn main() {
 <li>Dropbox，“Rewriting the heart of our sync engine”，2020-03：https://dropbox.tech/infrastructure/rewriting-the-heart-of-our-sync-engine（已读原文，四年、重写检查表、仿真测试均出自此处）</li>
 <li>Cloudflare，“How we built Pingora, the proxy that connects Cloudflare to the Internet”，2022-09：https://blog.cloudflare.com/how-we-built-pingora-the-proxy-that-connects-cloudflare-to-the-internet/（已读原文；70% CPU、67% 内存、TTFB 5ms / 80ms、87.1% → 99.92%、每天超过 1 万亿请求均为厂商自报）</li>
 <li>Discord，“Why Discord is switching from Go to Rust”，2020-02：https://discord.com/blog/why-discord-is-switching-from-go-to-rust（已读原文；正文无具体延迟数字，图表读数本页未引用）</li>
-<li>Pydantic，v2 alpha 公告，2023-04-03：https://pydantic.dev/articles/pydantic-v2-alpha ；pydantic-core 仓库 README（“约 17 倍”的说法，未独立验证）：https://github.com/pydantic/pydantic-core ；“4–50 倍”的说法见 Talk Python 访谈页：https://talkpython.fm/episodes/show/376/pydantic-v2-the-plan（二手转述，未独立验证）</li>
+<li>Pydantic，v2 alpha 公告，2023-04-03：https://pydantic.dev/articles/pydantic-v2-alpha ；pydantic-core 仓库 README（“约 17 倍”来自旧版 README 的转述，当前版本未核实，未独立验证）：https://github.com/pydantic/pydantic-core ；Talk Python 访谈页：https://talkpython.fm/episodes/show/376/pydantic-v2-the-plan（二手转述，未独立验证）</li>
 <li>Astral，“Python packaging in Rust”（uv 公告，2024-02）：https://astral.sh/blog/uv（8–10 倍 / 80–115 倍为厂商基准，未独立验证）；uv 文档“10–100 倍”：https://docs.astral.sh/uv ；Ruff FAQ：https://docs.astral.sh/ruff/faq/</li>
 <li>Agache 等，“Firecracker: Lightweight Virtualization for Serverless Applications”，NSDI 2020：https://www.usenix.org/conference/nsdi20/presentation/agache ；约 5 万行 Rust 的说法来自第三方 arXiv 报告：https://arxiv.org/html/2005.12821v1</li>
-<li>Google，“Eliminating Memory Safety Vulnerabilities at the Source”，2024-09：https://security.googleblog.com/2024/09/eliminating-memory-safety-vulnerabilities-Android.html ；“Rust in Android: move fast and fix things”：https://blog.google/security/rust-in-android-move-fast-fix-things/（“低于 20%”据搜索摘要转述，本页未在本机读取全文）</li>
+<li>Google，“Eliminating Memory Safety Vulnerabilities at the Source”，2024-09：https://security.googleblog.com/2024/09/eliminating-memory-safety-vulnerabilities-Android.html ；“Rust in Android: move fast and fix things”：https://blog.google/security/rust-in-android-move-fast-fix-things/（“2025 年数据、低于 20%”出自这一篇；上一条 2024-09 的文章不含 2025 数据）</li>
 <li>Polars 官网与基准页：https://pola.rs/ （本页未引用其数字）</li>
 </ul>
 </main>

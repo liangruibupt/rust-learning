@@ -10,7 +10,8 @@
 - 数据由 python/gen_data.py 以固定种子生成。结果只在本机本次有效，噪声见 README。
 
 用法：python bench/run_bench.py [--sizes 10000,100000,500000] [--warmup 1] [--repeats 5] [--out results]
-前置：变体 B 的扩展解到 .cargo-target/ext，变体 C 的二进制在 .cargo-target/release（见 README）。
+前置：变体 B 的扩展解到 $CARGO_TARGET_DIR/ext，变体 C 的二进制在 $CARGO_TARGET_DIR/release（未设置时为 .cargo-target，见 README）。
+注意：默认 --out 是 results/，会覆盖已提交的结果；复测请另指目录。
 """
 import argparse
 import json
@@ -27,8 +28,9 @@ sys.path.insert(0, os.path.join(LAB, "python"))
 from gen_data import gen  # noqa: E402
 
 STAGES = ["load", "join_aggregate", "rank", "serialize"]
-RS_BIN = os.path.join(LAB, ".cargo-target", "release", "cbench_rs")
-EXT_DIR = os.path.join(LAB, ".cargo-target", "ext")
+TARGET = os.environ.get("CARGO_TARGET_DIR") or os.path.join(LAB, ".cargo-target")
+RS_BIN = os.path.join(TARGET, "release", "cbench_rs")
+EXT_DIR = os.path.join(TARGET, "ext")
 CONFIG = os.path.join(LAB, "config.json")
 
 
