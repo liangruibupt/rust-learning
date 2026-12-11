@@ -3,32 +3,59 @@
 <title>Rust 学习课程 · 路线图</title><link rel="stylesheet" href="assets/style.css"></head>
 <body><main>
 <h1>Rust 学习课程</h1>
-<p class="lead">面向 Java / Python 工程师：从所有权与类型系统，到并发与工程化，再到把 Python 热点渐进迁移到 Rust 的三个动手实验。</p>
-<div class="note">占位首页：页面标记为“待写”的内容尚未完成，整合者会在全部写完后更新本页。</div>
+<p class="lead">面向 Java / Python 工程师：从所有权与类型系统，到并发与工程化，再到把 Python 热点渐进迁移到 Rust。共 13 页、4 个可运行实验，页面里的性能数字都来自本仓库实验的单机实测或标明来源的公开资料。</p>
+
+<div class="grid g3">
+<div class="card"><span class="kpi">13</span> 页课程<br><span class="tag">基础班 4</span><span class="tag">进阶班 3</span><span class="tag">落地班 6</span></div>
+<div class="card"><span class="kpi">4</span> 个实验<br><span class="tag">PyO3</span><span class="tag">CLI</span><span class="tag">axum</span><span class="tag">复杂基准</span></div>
+<div class="card"><span class="kpi">0</span> 外部依赖<br>纯静态页面，不使用 CDN，可离线阅读</div>
+</div>
 
 <h2>学习路线</h2>
 <div class="grid g3">
 <div class="card"><span class="badge lv-basic">基础班</span><b>上手与对比</b>
 <ol>
-<li><a href="01-basics-why-rust.html">为什么学 Rust</a>：定位、工具链、cargo <span class="tag">待写</span></li>
-<li><a href="02-basics-ownership.html">所有权、借用与生命周期</a> <span class="tag">待写</span></li>
-<li><a href="03-basics-types-errors.html">类型系统与错误处理</a> <span class="tag">待写</span></li>
-<li><a href="04-basics-vs-java-python.html">Rust vs Java vs Python</a> <span class="tag">待写</span></li>
+<li><a href="01-basics-why-rust.html">为什么学 Rust</a>：定位、工具链、cargo</li>
+<li><a href="02-basics-ownership.html">所有权、借用与生命周期</a>：含借用检查模拟器</li>
+<li><a href="03-basics-types-errors.html">类型系统与错误处理</a>：struct / enum / trait / Result</li>
+<li><a href="04-basics-vs-java-python.html">Rust vs Java vs Python</a>：内存、类型、并发、生态、选型</li>
 </ol></div>
 <div class="card"><span class="badge lv-adv">进阶班</span><b>并发与工程</b>
 <ol start="5">
-<li><a href="05-advanced-concurrency-async.html">并发与异步</a> <span class="tag">待写</span></li>
-<li><a href="06-advanced-traits-smartptr-macros.html">trait、智能指针与宏</a> <span class="tag">待写</span></li>
-<li><a href="07-advanced-engineering.html">工程化</a> <span class="tag">待写</span></li>
+<li><a href="05-advanced-concurrency-async.html">并发与异步</a>：线程、Send/Sync、tokio</li>
+<li><a href="06-advanced-traits-smartptr-macros.html">trait 对象、智能指针、迭代器、宏与 unsafe</a></li>
+<li><a href="07-advanced-engineering.html">工程化</a>：workspace、测试、CI、criterion、FFI、发布</li>
 </ol></div>
-<div class="card"><span class="badge lv-prac">落地班</span><b>迁移与实操</b>
+<div class="card"><span class="badge lv-prac">落地班</span><b>迁移、案例与实操</b>
 <ol start="8">
-<li><a href="08-practice-migration-strategy.html">迁移策略</a> <span class="tag">待写</span></li>
-<li><a href="09-lab-pyo3-hotspot.html">实操：PyO3 热点加速</a> <span class="tag">待写</span></li>
-<li><a href="10-lab-cli-rewrite.html">实操：CLI 重写</a> <span class="tag">待写</span></li>
-<li><a href="11-lab-service-axum-vs-fastapi.html">实操：Axum vs FastAPI</a> <span class="tag">待写</span></li>
+<li><a href="08-practice-migration-strategy.html">迁移策略</a>：决策向导、热点识别、渐进路线</li>
+<li><a href="09-lab-pyo3-hotspot.html">实操：PyO3 热点加速</a></li>
+<li><a href="10-lab-cli-rewrite.html">实操：CLI 重写</a></li>
+<li><a href="11-lab-service-axum-vs-fastapi.html">实操：Axum vs FastAPI</a></li>
+<li><a href="12-practice-complex-project-assessment.html">复杂项目迁移评估</a>：公开案例与难度评估框架</li>
+<li><a href="13-lab-complex-benchmark.html">实操：中等复杂度项目的迁移与基准</a></li>
 </ol></div>
 </div>
+
+<h2>四个实验</h2>
+<p>每个实验都有 Python 基线、Rust 版本、共用的一致性测试和基准脚本。实验 README 写明了运行命令、测量条件和已知限制。数字只在作者那台机器上有效，请自己重跑。</p>
+<div class="grid g2">
+<div class="card"><b>PyO3 热点加速（词频统计）</b><br>Python 热点改写成 Rust 扩展，对比逐字符循环与 <code>re</code>+<code>Counter</code> 两种基线，并测 GIL 释放。<br>课程页：<a href="09-lab-pyo3-hotspot.html">09</a> · 代码：<a href="labs/pyo3-hotspot/README.md">labs/pyo3-hotspot</a></div>
+<div class="card"><b>CLI 重写（logstat）</b><br>用 clap + serde 重写日志统计 CLI，用 golden 文件保证 stdout、stderr、退出码一致。<br>课程页：<a href="10-lab-cli-rewrite.html">10</a> · 代码：<a href="labs/py-to-rust-cli/README.md">labs/py-to-rust-cli</a></div>
+<div class="card"><b>axum vs FastAPI</b><br>同一份接口契约、同一套黑盒测试，压测吞吐与延迟分位。<br>课程页：<a href="11-lab-service-axum-vs-fastapi.html">11</a> · 代码：<a href="labs/axum-vs-fastapi/README.md">labs/axum-vs-fastapi</a></div>
+<div class="card"><b>complex-bench（订单数据管道）</b><br>纯 Python、Python+Rust 扩展、纯 Rust 三个变体，输出逐字节一致，测分阶段耗时与峰值内存，并记录迁移工作量。<br>课程页：<a href="13-lab-complex-benchmark.html">13</a> · 代码：<a href="labs/complex-bench/README.md">labs/complex-bench</a></div>
+</div>
+
+<h2>学习路径建议</h2>
+<div class="grid g3">
+<div class="card"><b>从零开始</b><p>按 01 到 07 顺序读。02（所有权）是最大的坎，建议读完后先做页内练习，再继续。动手写代码比反复阅读有效。</p></div>
+<div class="card"><b>已会 Rust 基础，要做 Python 迁移</b><p>先读 08，用决策向导判断该不该迁；再按需做 09（扩展）、10（CLI）、11（服务）中最接近你场景的一个。</p></div>
+<div class="card"><b>要评估一个大项目</b><p>读 04 和 08，再读 12 的案例与评分框架，最后用 13 的实测与工作量记录校准你的预期。12 的数字是启发式，不是排期依据。</p></div>
+</div>
+<div class="note">阅读顺序建议：基础班（01 到 04）→ 进阶班（05 到 07）→ 落地班（08 起）。实验页（09、10、11、13）需要本地装有 Rust 工具链、Python 和 maturin，前置条件见各实验 README 和仓库 <a href="README.md">README</a>。</div>
+
+<h2>关于数据</h2>
+<p>课程内性能数字分两类：本仓库实验的单机实测（带机器与版本说明，宿主机当时并不空闲），以及第三方公开资料里的数字（标注来源，未复测，视为未独立验证）。不要把任何一个倍数当成通用结论。</p>
 </main>
 <script src="assets/common.js"></script>
 </body></html>

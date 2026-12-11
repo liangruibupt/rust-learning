@@ -12,6 +12,8 @@ const PAGES = [
   { f: '09-lab-pyo3-hotspot.html', t: '09 实操：PyO3 热点加速', lv: '落地班' },
   { f: '10-lab-cli-rewrite.html', t: '10 实操：CLI 重写', lv: '落地班' },
   { f: '11-lab-service-axum-vs-fastapi.html', t: '11 实操：Axum vs FastAPI', lv: '落地班' },
+  { f: '12-practice-complex-project-assessment.html', t: '12 复杂项目迁移评估', lv: '落地班' },
+  { f: '13-lab-complex-benchmark.html', t: '13 实操：复杂项目基准', lv: '落地班' },
 ];
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
