@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>08 Python → Rust 迁移策略</title><link rel="stylesheet" href="assets/style.css">
+<style>
+.p08-step{border:1px solid var(--border,#8884);border-radius:8px;padding:12px;margin:10px 0}
+.p08-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.p08-verdict{margin-top:10px;padding:10px;border-radius:8px;border:1px solid #8886}
+.p08-bar{height:10px;background:#8883;border-radius:5px;overflow:hidden;margin:6px 0}
+.p08-bar i{display:block;height:100%;background:#d97706;width:0}
+input.p08-num{width:70px}
+.p08-road li{margin:6px 0}
+</style></head>
+<body><main>
+<span class="badge lv-prac">落地班 · 08</span>
+<h1>Python → Rust 迁移策略</h1>
+<p class="lead">学完本页，你能判断一个 Python 系统该不该迁、迁哪里，并设计带回滚点的渐进路线，再带着方案进入三个实验。</p>
+
+<div class="card"><b>学习目标</b>
+<ul>
+<li>给出“该不该迁”的决策清单（收益、成本、团队能力、风险）</li>
+<li>用 profiler（cProfile、py-spy 等）定位热点，量化可获收益</li>
+<li>说明 PyO3 + maturin 的工作方式与替代方案（cffi、Cython、纯服务拆分）</li>
+<li>设计渐进路线：热点函数 → 模块 → CLI / 服务，每步带回滚点</li>
+<li>列出团队培训、代码评审、CI 与发布的落地注意事项</li>
+</ul>
+<p class="mut">前置知识：01–04 页；了解 Python 打包。预计用时：45 分钟</p></div>
+
+<h2>1. 先问“该不该迁”：决策向导</h2>
+<p>多数迁移失败不是因为 Rust 不好，而是因为迁错了地方。下面的向导按顺序提问，答案只是起点，不是裁决。</p>
+<div class="p08-step" id="p08-wiz"></div>
+
+<h3>团队与风险计分卡</h3>
+<p>勾选符合你们情况的项目。分数是讨论用的启发式工具，权重是经验值，仅供参考，不是行业标准。</p>
+<table id="p08-score">
+<tr><th>选中</th><th>条件</th><th>倾向</th></tr>
+<tr><td><input type="checkbox" data-w="2" aria-label="有 profile 证据"></td><td>有 profile 数据证明瓶颈在 CPU 或内存，而非等待</td><td>+2 利于迁移</td></tr>
+<tr><td><input type="checkbox" data-w="2" aria-label="热点可隔离"></td><td>热点可隔离成输入输出明确的函数或模块</td><td>+2</td></tr>
+<tr><td><input type="checkbox" data-w="1" aria-label="已有测试"></td><td>已有覆盖热点行为的测试，可做新旧结果对比</td><td>+1</td></tr>
+<tr><td><input type="checkbox" data-w="1" aria-label="业务价值"></td><td>性能或成本改善对业务有明确价值（延迟 SLA、机器成本）</td><td>+1</td></tr>
+<tr><td><input type="checkbox" data-w="2" aria-label="团队有 Rust 人"></td><td>团队里至少有人能独立评审 Rust 代码</td><td>+2</td></tr>
+<tr><td><input type="checkbox" data-w="-2" aria-label="已有原生库"></td><td>热点已经在 NumPy / Polars 等原生库里执行</td><td>−2 不利</td></tr>
+<tr><td><input type="checkbox" data-w="-2" aria-label="频繁变更"></td><td>这部分业务逻辑每周都在改</td><td>−2</td></tr>
+<tr><td><input type="checkbox" data-w="-2" aria-label="交付期紧"></td><td>交付期紧，没有学习与试点时间</td><td>−2</td></tr>
+</table>
+<div class="p08-bar"><i id="p08-scorebar"></i></div>
+<div id="p08-scoreout" class="p08-verdict">尚未勾选。</div>
+
+<h2>2. 找热点：先测量，再动手</h2>
+<ol>
+<li><b>确定指标</b>：延迟分位（p50 / p99）、吞吐、CPU 时间、内存峰值，写下“达标线”。</li>
+<li><b>用真实或代表性数据 profile</b>：
+<ul>
+<li><code>cProfile</code>（标准库，确定性计数，会带来开销）：<code>python -m cProfile -o out.prof app.py</code>，再用 <code>pstats</code> 查看。</li>
+<li><a href="https://github.com/benfred/py-spy" rel="noopener">py-spy</a>（采样式，可挂到运行中的进程，开销较低）：<code>py-spy record -o profile.svg -- python app.py</code>。</li>
+<li>内存问题可用标准库 <code>tracemalloc</code>。</li>
+</ul>具体选项以各工具当前文档为准。</li>
+<li><b>看累计占比</b>：关心“占总时间多少”，而不是“单次多慢”。</li>
+<li><b>先试便宜的办法</b>：算法与数据结构、向量化（NumPy / Polars）、缓存、多进程、批处理。这些常常不需要换语言。</li>
+</ol>
+
+<h3>热点收益估算（Amdahl 定律）</h3>
+<p>整体加速 = 1 / ((1 − p) + p / s)，其中 p 是该函数占总时间的比例，s 是该函数本身的加速倍数。下表数字是<b>示例假设，不是测量值</b>，请换成你自己 profile 的结果。</p>
+<table id="p08-hot">
+<tr><th>候选热点</th><th>占总耗时 p（%）</th><th>假设本身加速 s（倍）</th><th>整体加速上限</th><th>评价</th></tr>
+<tr><td>解析日志行</td><td><input class="p08-num" type="number" min="0" max="100" value="60" aria-label="p1"></td><td><input class="p08-num" type="number" min="1" value="10" aria-label="s1"></td><td></td><td></td></tr>
+<tr><td>JSON 序列化</td><td><input class="p08-num" type="number" min="0" max="100" value="15" aria-label="p2"></td><td><input class="p08-num" type="number" min="1" value="10" aria-label="s2"></td><td></td><td></td></tr>
+<tr><td>等待数据库</td><td><input class="p08-num" type="number" min="0" max="100" value="25" aria-label="p3"></td><td><input class="p08-num" type="number" min="1" value="1" aria-label="s3"></td><td></td><td></td></tr>
+</table>
+<div class="note">这是上限：未计入 Python / Rust 边界的数据转换与拷贝成本，也未计入维护成本。实际收益必须用第 09 页的基准验证。</div>
+
+<h2>3. 迁移手段：PyO3 + maturin 与替代方案</h2>
+<p><a href="https://pyo3.rs" rel="noopener">PyO3</a> 让 Rust 代码以 Python 扩展模块（共享库）的形式被 <code>import</code>；<a href="https://www.maturin.rs" rel="noopener">maturin</a> 负责构建并打包成 wheel，开发时用 <code>maturin develop</code> 装进当前虚拟环境。API 随版本变化较快（0.21 起引入 <code>Bound</code> 智能指针），下面的代码以 PyO3 当前用户指南为准，请核对你使用的版本。</p>
+<pre><code>// src/lib.rs
+use pyo3::prelude::*;
+
+/// 平方和。为简化，溢出行为按 Rust 默认规则（debug 构建 panic，release 回绕）
+#[pyfunction]
+fn sum_squares(values: Vec&lt;i64&gt;) -&gt; i64 {
+    values.iter().map(|v| v * v).sum()
+}
+
+#[pymodule]
+fn fastlib(m: &amp;Bound&lt;'_, PyModule&gt;) -&gt; PyResult&lt;()&gt; {
+    m.add_function(wrap_pyfunction!(sum_squares, m)?)?;
+    Ok(())
+}</code></pre>
+<pre><code># Cargo.toml（节选）
+[lib]
+name = "fastlib"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = "0.23"   # 版本号仅示例，请以 PyO3 指南为准
+
+# 构建与试用
+#   pip install maturin
+#   maturin develop --release
+#   python -c "import fastlib; print(fastlib.sum_squares([1, 2, 3]))"   # 14</code></pre>
+<div class="note">这里的 <code>Vec&lt;i64&gt;</code> 参数会把整个 Python 列表逐元素转换并拷贝一次。数据量大、函数本身很轻时，转换成本可能吃掉全部收益，这正是第 09 页要测的内容。<br>本页的 Rust 代码在写作时没有在本机编译（本机无 cargo），请在第 09 页的实验里实际构建验证。</div>
+
+<h3>方案对比</h3>
+<table>
+<tr><th>方案</th><th>适合</th><th>代价与限制</th></tr>
+<tr><td>PyO3 + maturin</td><td>CPU 密集的热点函数 / 模块，希望保留 Python 调用接口</td><td>需要 Rust 工具链；构建平台 wheel（多平台、多 Python 版本）；边界数据转换</td></tr>
+<tr><td>cffi / ctypes + C ABI</td><td>已有 C 库；Rust 导出 <code>extern "C"</code>（见第 07 页）</td><td>手写绑定，类型和内存所有权要自己守住，易出错</td></tr>
+<tr><td>Cython / Numba</td><td>数值循环，团队不想引入新语言</td><td>仍在 Python 生态内，上限和可维护性视场景而定</td></tr>
+<tr><td>服务拆分（独立 Rust 服务 / CLI）</td><td>热点是完整工作流，或需要独立伸缩和语言隔离</td><td>引入网络 / 进程边界、序列化、运维与监控成本</td></tr>
+<tr><td>不迁移</td><td>瓶颈在 IO、已用原生库、改动频繁</td><td>无；常常是最划算的答案</td></tr>
+</table>
+
+<h2>4. 渐进路线：每一步都能回滚</h2>
+<ol class="p08-road">
+<li><b>阶段 0：建立基线</b>。固定测试数据、profile 结果、性能指标。回滚点：无需，只读。</li>
+<li><b>阶段 1：热点函数</b>。用 PyO3 实现一个函数，Python 侧通过开关选择新旧实现，并在测试里断言结果一致。回滚点：关闭开关（环境变量 / 配置），旧代码保留。</li>
+<li><b>阶段 2：模块</b>。把相关函数与数据结构迁为一个 Rust crate，减少反复跨边界。回滚点：锁定旧版本包，发布管线可回退到纯 Python wheel。</li>
+<li><b>阶段 3：CLI / 服务</b>。边界稳定后，用 Rust 独立重写入口（第 10、11 页）。回滚点：灰度分流，旧服务保持可用一个观察期。</li>
+<li><b>阶段 4：清理</b>。确认指标稳定后再删除旧实现，别提前。</li>
+</ol>
+<pre><code># Python 侧的开关示例（回滚 = 改环境变量）
+import os
+
+if os.environ.get("USE_RUST", "0") == "1":
+    from fastlib import sum_squares
+else:
+    def sum_squares(values):
+        return sum(v * v for v in values)</code></pre>
+
+<h2>5. 团队与工程落地</h2>
+<table>
+<tr><th>主题</th><th>建议</th></tr>
+<tr><td>培训</td><td>先让 2–3 人走完第 01–03 页和第 09 页实验，再扩散；预留时间而不是“边做边学”</td></tr>
+<tr><td>代码评审</td><td>至少有一位熟悉 Rust 的评审；关注 <code>unsafe</code>、<code>unwrap</code>、边界处的类型转换与 GIL 释放（见 PyO3 指南关于并行的章节）</td></tr>
+<tr><td>CI</td><td><code>cargo fmt --check</code>、<code>cargo clippy -D warnings</code>、<code>cargo test</code>，加上跨语言一致性测试（第 07 页）</td></tr>
+<tr><td>发布</td><td>maturin 构建多平台 wheel（Linux / macOS / Windows，多个 Python 版本）；留意 Linux 的 manylinux 兼容性，具体见 maturin 文档</td></tr>
+<tr><td>可观测性</td><td>保留迁移前后的同一组指标，不要只看微基准</td></tr>
+<tr><td>退出条件</td><td>事先写下“如果加速低于 X 或缺陷多于 Y 就回滚”，避免沉没成本</td></tr>
+</table>
+
+<h2>6. 三个实验</h2>
+<div class="grid g3">
+<div class="card"><b><a href="09-lab-pyo3-hotspot.html">实验 1：PyO3 热点加速</a></b><p>目录 <code>labs/pyo3-hotspot/</code>。基线 → profile → Rust 扩展 → 一致性测试 → 基准。对应本页阶段 1。</p></div>
+<div class="card"><b><a href="10-lab-cli-rewrite.html">实验 2：CLI 重写</a></b><p>目录 <code>labs/py-to-rust-cli/</code>。用 clap + serde 重写 Python CLI，对比启动与分发。对应阶段 3。</p></div>
+<div class="card"><b><a href="11-lab-service-axum-vs-fastapi.html">实验 3：Axum vs FastAPI</a></b><p>目录 <code>labs/axum-vs-fastapi/</code>。同一组接口两种实现，比较吞吐、延迟与内存，并讨论何时值得。对应阶段 3。</p></div>
+</div>
+<div class="tip">建议顺序：先做实验 1（风险最小），再选做 2 或 3。三个实验页由其他作者撰写，链接在整合前可能暂不可用。</div>
+
+<h2>7. 小测验</h2>
+<div class="quiz" data-answer="1"><b>迁移的第一步应该是？</b>
+<button class="btn opt" type="button">A. 选一个 Rust Web 框架</button>
+<button class="btn opt" type="button">B. 用 profiler 在代表性数据上定位瓶颈并写下指标</button>
+<button class="btn opt" type="button">C. 全部重写再比较</button>
+<div class="qe">解析：没有基线就无法证明收益，也不知道该迁哪里。全部重写风险最高。</div></div>
+<div class="quiz" data-answer="2"><b>某函数占总耗时 20%，被加速到无限快，整体最多约快多少？</b>
+<button class="btn opt" type="button">A. 5 倍</button>
+<button class="btn opt" type="button">B. 20 倍</button>
+<button class="btn opt" type="button">C. 1.25 倍（1 / 0.8）</button>
+<div class="qe">解析：Amdahl 定律，剩下 80% 不变，上限 1 / (1 − 0.2) = 1.25。热点占比不够大时再快也有限。</div></div>
+<div class="quiz" data-answer="0"><b>哪项最有助于“随时回滚”？</b>
+<button class="btn opt" type="button">A. 新旧实现并存，用开关切换，并有一致性测试</button>
+<button class="btn opt" type="button">B. 迁移后立即删除旧代码</button>
+<button class="btn opt" type="button">C. 只靠人工检查输出</button>
+<div class="qe">解析：并存与开关让回滚等于改配置；一致性测试保证切换前后行为相同。</div></div>
+
+<h2>8. 练习</h2>
+<details class="exercise"><summary>练习：为你自己的（或虚构的）项目写一页迁移评估</summary>
+<p>选一个 Python 项目，写出：指标与达标线、profile 命令与前三个热点的占比、Amdahl 上限估算、选择的手段（PyO3 / 服务拆分 / 不迁移）及理由、阶段 1 的回滚方案。验收：每个结论都有数据或明确标注为假设。</p>
+<details><summary>参考答案要点</summary>
+<ul><li>指标：例如“处理 100 万行日志的总耗时 &lt; 目标值”，写明数据与机器。</li>
+<li>热点：<code>py-spy record</code> 或 <code>cProfile</code> 的前三项及占比。</li>
+<li>估算：用第 2 节的表格填入 p 与保守的 s。</li>
+<li>手段：占比大且边界清晰 → PyO3；占比小或在等待 → 不迁移或先优化 IO。</li>
+<li>回滚：环境变量开关 + 旧实现保留 + 一致性测试。</li></ul></details>
+</details>
+
+<h2>9. 小结</h2>
+<ul>
+<li>先测量再决定：热点占比和瓶颈类型决定收益上限。</li>
+<li>选最小的手段：能优化算法或用现成原生库就不用重写，需要时从单个函数开始。</li>
+<li>每步可回滚，团队能力与 CI 与代码同样重要。</li>
+</ul>
+<p>下一步：进入第 09 页，动手完成 PyO3 热点加速实验。</p>
+
+<h2>参考资料</h2>
+<ul>
+<li><a href="https://pyo3.rs" rel="noopener">PyO3 用户指南</a>、<a href="https://www.maturin.rs" rel="noopener">maturin 文档</a></li>
+<li><a href="https://docs.python.org/3/library/profile.html" rel="noopener">Python 文档：profile / cProfile</a>、<a href="https://github.com/benfred/py-spy" rel="noopener">py-spy</a></li>
+<li><a href="https://docs.pydantic.dev/latest/" rel="noopener">Pydantic</a>、<a href="https://docs.astral.sh/ruff/" rel="noopener">Ruff</a>、<a href="https://pola.rs/" rel="noopener">Polars</a>：Python 接口 + Rust 内核的公开实例</li>
+</ul>
+</main>
+<script src="assets/common.js"></script>
+<script>
+(function(){
+  // 决策向导
+  var T = {
+    q1:{q:'你有 profile 数据证明瓶颈在哪里吗？',y:'q2',n:'r_profile'},
+    q2:{q:'瓶颈主要是等待（数据库、网络、磁盘）而不是 CPU 计算吗？',y:'r_io',n:'q3'},
+    q3:{q:'你已经试过便宜的办法吗（更好的算法、NumPy / Polars 向量化、缓存、多进程）？',y:'q4',n:'r_cheap'},
+    q4:{q:'热点能隔离成输入输出明确的函数，且每次跨边界的数据量较小吗？',y:'q6',n:'q5'},
+    q5:{q:'整个 CLI 或服务都需要更快启动、更小内存或单文件分发吗？',y:'q6b',n:'r_stay'},
+    q6:{q:'团队里有人能评审 Rust 代码吗？',y:'r_pyo3',n:'r_train'},
+    q6b:{q:'团队里有人能评审 Rust 代码吗？',y:'r_split',n:'r_train'},
+    r_profile:{r:'先 profile。用 cProfile 或 py-spy 在代表性数据上测量，再回到本向导。'},
+    r_io:{r:'先优化 IO：查询与索引、连接池、批处理、并发模型（asyncio 等）。换语言的收益通常有限。'},
+    r_cheap:{r:'先试便宜的办法并重新测量。它们的成本远低于引入 Rust。'},
+    r_pyo3:{r:'适合 PyO3 + maturin，从单个热点函数开始，带开关与一致性测试。见第 09 页实验。'},
+    r_split:{r:'考虑把整个 CLI / 服务用 Rust 重写或拆分，渐进灰度。见第 10、11 页实验。'},
+    r_train:{r:'先做培训与试点（第 01–03 页 + 第 09 页实验），暂不上生产关键路径。'},
+    r_stay:{r:'暂不迁移。热点不可隔离且无整体收益诉求，维持 Python 并持续监控。'}
+  };
+  var box = document.getElementById('p08-wiz'), path = [];
+  function render(k){
+    var n = T[k], h = '';
+    if (n.q) {
+      h = '<b>第 ' + (path.length + 1) + ' 问：</b>' + n.q + '<div class="p08-row" style="margin-top:8px">' +
+        '<button class="btn" type="button" data-a="y">是</button><button class="btn" type="button" data-a="n">否</button>' +
+        (path.length ? '<button class="btn" type="button" data-a="back">上一步</button>' : '') + '</div>';
+    } else {
+      h = '<div class="p08-verdict"><b>建议：</b>' + n.r + '</div><div class="p08-row" style="margin-top:8px"><button class="btn" type="button" data-a="reset">重新开始</button></div>';
+    }
+    box.innerHTML = h;
+    box.querySelectorAll('button').forEach(function(b){ b.addEventListener('click', function(){
+      var a = b.dataset.a;
+      if (a === 'reset') { path = []; render('q1'); }
+      else if (a === 'back') { render(path.pop()); }
+      else { path.push(k); render(n[a]); }
+    }); });
+  }
+  render('q1');
+  // 计分卡
+  var cbs = document.querySelectorAll('#p08-score input'), bar = document.getElementById('p08-scorebar'), out = document.getElementById('p08-scoreout');
+  function score(){
+    var s = 0, any = false;
+    cbs.forEach(function(c){ if (c.checked) { s += +c.dataset.w; any = true; } });
+    var pct = Math.max(0, Math.min(100, (s + 4) / 12 * 100));
+    bar.style.width = pct + '%';
+    var msg = !any ? '尚未勾选。' : s >= 5 ? '总分 ' + s + '：条件较好，可以做一个范围小的试点。' :
+      s >= 2 ? '总分 ' + s + '：有机会，但先补齐缺项（测量、测试或人员）。' : '总分 ' + s + '：暂不建议迁移，先解决不利因素。';
+    out.textContent = msg;
+  }
+  cbs.forEach(function(c){ c.addEventListener('change', score); });
+  // Amdahl
+  var rows = document.querySelectorAll('#p08-hot tr');
+  function amdahl(){
+    rows.forEach(function(tr, i){
+      if (!i) return;
+      var inp = tr.querySelectorAll('input'), tds = tr.querySelectorAll('td');
+      var p = Math.max(0, Math.min(100, +inp[0].value || 0)) / 100, s = Math.max(1, +inp[1].value || 1);
+      var g = 1 / ((1 - p) + p / s);
+      tds[3].textContent = g.toFixed(2) + ' ×';
+      tds[4].textContent = g >= 2 ? '值得做原型验证' : g >= 1.2 ? '边际，先看维护成本' : '收益很小，优先级低';
+    });
+  }
+  rows.forEach(function(tr){ tr.querySelectorAll('input').forEach(function(i){ i.addEventListener('input', amdahl); }); });
+  amdahl();
+})();
+</script>
+</body></html>
