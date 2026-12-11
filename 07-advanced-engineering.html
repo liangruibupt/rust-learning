@@ -105,7 +105,7 @@ pub fn to_json(n: usize) -&gt; String {
 <tr><th>你熟悉的</th><th>Rust 里的对应物</th></tr>
 <tr><td>Maven 多模块 / Gradle 多项目</td><td>cargo workspace</td></tr>
 <tr><td>Maven <code>pom.xml</code> / Python <code>pyproject.toml</code></td><td><code>Cargo.toml</code></td></tr>
-<tr><td><code>requirements.txt</code> 锁定 / <code>poetry.lock</code></td><td><code>Cargo.lock</code>（应用必须提交；库可选）</td></tr>
+<tr><td><code>requirements.txt</code> 锁定 / <code>poetry.lock</code></td><td><code>Cargo.lock</code>（应用建议提交；库可选）</td></tr>
 <tr><td>Maven profile / Python extras（<code>pkg[extra]</code>）</td><td>cargo feature</td></tr>
 <tr><td>Maven Central / PyPI</td><td>crates.io（文档在 docs.rs）</td></tr></table>
 
@@ -214,7 +214,7 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4   # 版本仅示例，以当前版本为准
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -246,7 +246,7 @@ jobs:
 <p>标准库自带的 <code>#[bench]</code> 在 stable 上不可用，社区通用方案是 <code>criterion</code>：自动预热、多次采样、做统计分析，并与上一次运行比较、给出“是否有显著变化”。对应 Java 的 JMH、Python 的 <code>pytest-benchmark</code> / <code>timeit</code>。</p>
 <pre><code># crates/core/Cargo.toml 追加
 [dev-dependencies]
-criterion = "0.5"
+criterion = "0.5"   # 版本号仅示例，以 crates.io 当前版本为准
 
 [[bench]]
 name = "wc"
@@ -273,7 +273,7 @@ cargo bench -- --baseline before             # 与基线对比</code></pre>
 <h3>常见测量错误</h3>
 <table>
 <tr><th>错误</th><th>后果</th><th>做法</th></tr>
-<tr><td>用 debug 构建测</td><td>慢一到两个数量级，结论无意义</td><td><code>cargo bench</code> / <code>--release</code></td></tr>
+<tr><td>用 debug 构建测</td><td>通常慢很多（经验值），结论无意义</td><td><code>cargo bench</code> / <code>--release</code></td></tr>
 <tr><td>结果没被使用，没有 <code>black_box</code></td><td>编译器删掉计算，测出“0 纳秒”</td><td>输入输出都过 <code>black_box</code></td></tr>
 <tr><td>把输入准备放进测量循环</td><td>测的是数据构造而不是被测函数</td><td>用 <code>iter_batched</code> 或在循环外准备</td></tr>
 <tr><td>只测一种输入规模</td><td>看不出复杂度、缓存影响</td><td>用多种规模，<code>bench_with_input</code></td></tr>
@@ -301,7 +301,13 @@ fn main() {
     let n = unsafe { strlen(s.as_ptr()) };
     println!("{a} {n}"); // 5 5
 }</code></pre>
-<div class="note">Rust 2024 edition 起 <code>extern "C"</code> 块要写成 <code>unsafe extern "C"</code>，<code>#[no_mangle]</code> 要写成 <code>#[unsafe(no_mangle)]</code>。本课程统一使用 edition 2021 的写法。</div>
+<div class="note">Rust 2024 edition 起 <code>extern "C"</code> 块要写成 <code>unsafe extern "C"</code>，<code>#[no_mangle]</code> 要写成 <code>#[unsafe(no_mangle)]</code>。本课程统一使用 edition 2021 的写法；注意新版 <code>cargo new</code> 默认生成 2024，请按第 01 页改成 2021。2024 写法：<pre><code>unsafe extern "C" {
+    fn abs(x: c_int) -&gt; c_int;
+    fn strlen(s: *const c_char) -&gt; usize;
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn add_i32(a: i32, b: i32) -&gt; i32 { a.wrapping_add(b) }</code></pre></div>
 <h3>方向二：把 Rust 暴露给别人调用</h3>
 <pre><code># Cargo.toml
 [lib]

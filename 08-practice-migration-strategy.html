@@ -30,7 +30,7 @@ input.p08-num{width:70px}
 <div class="p08-step" id="p08-wiz"></div>
 
 <h3>团队与风险计分卡</h3>
-<p>勾选符合你们情况的项目。分数是讨论用的启发式工具，权重是经验值，仅供参考，不是行业标准。</p>
+<p>勾选符合你们情况的项目（总分范围 −6 到 +8；没有 profile 证据时，不论总分都先去测量）。分数是讨论用的启发式工具，权重是经验值，仅供参考，不是行业标准。</p>
 <table id="p08-score">
 <tr><th>选中</th><th>条件</th><th>倾向</th></tr>
 <tr><td><input type="checkbox" data-w="2" aria-label="有 profile 证据"></td><td>有 profile 数据证明瓶颈在 CPU 或内存，而非等待</td><td>+2 利于迁移</td></tr>
@@ -90,13 +90,13 @@ name = "fastlib"
 crate-type = ["cdylib"]
 
 [dependencies]
-pyo3 = "0.23"   # 版本号仅示例，请以 PyO3 指南为准
+pyo3 = "0.23"   # 版本号仅示例，以 crates.io / PyO3 指南的当前版本为准
 
 # 构建与试用
 #   pip install maturin
 #   maturin develop --release
 #   python -c "import fastlib; print(fastlib.sum_squares([1, 2, 3]))"   # 14</code></pre>
-<div class="note">这里的 <code>Vec&lt;i64&gt;</code> 参数会把整个 Python 列表逐元素转换并拷贝一次。数据量大、函数本身很轻时，转换成本可能吃掉全部收益，这正是第 09 页要测的内容。<br>本页的 Rust 代码在写作时没有在本机编译（本机无 cargo），请在第 09 页的实验里实际构建验证。</div>
+<div class="note">这里的 <code>Vec&lt;i64&gt;</code> 参数会把整个 Python 列表逐元素转换并拷贝一次。数据量大、函数本身很轻时，转换成本可能吃掉全部收益，这正是第 09 页要测的内容。</div>
 
 <h3>方案对比</h3>
 <table>
@@ -142,7 +142,7 @@ else:
 <div class="card"><b><a href="10-lab-cli-rewrite.html">实验 2：CLI 重写</a></b><p>目录 <code>labs/py-to-rust-cli/</code>。用 clap + serde 重写 Python CLI，对比启动与分发。对应阶段 3。</p></div>
 <div class="card"><b><a href="11-lab-service-axum-vs-fastapi.html">实验 3：Axum vs FastAPI</a></b><p>目录 <code>labs/axum-vs-fastapi/</code>。同一组接口两种实现，比较吞吐、延迟与内存，并讨论何时值得。对应阶段 3。</p></div>
 </div>
-<div class="tip">建议顺序：先做实验 1（风险最小），再选做 2 或 3。三个实验页由其他作者撰写，链接在整合前可能暂不可用。</div>
+<div class="tip">建议顺序：先做实验 1（风险最小），再选做 2 或 3。</div>
 
 <h2>7. 小测验</h2>
 <div class="quiz" data-answer="1"><b>迁移的第一步应该是？</b>
@@ -231,9 +231,9 @@ else:
   function score(){
     var s = 0, any = false;
     cbs.forEach(function(c){ if (c.checked) { s += +c.dataset.w; any = true; } });
-    var pct = Math.max(0, Math.min(100, (s + 4) / 12 * 100));
+    var pct = Math.max(0, Math.min(100, (s + 6) / 14 * 100));
     bar.style.width = pct + '%';
-    var msg = !any ? '尚未勾选。' : s >= 5 ? '总分 ' + s + '：条件较好，可以做一个范围小的试点。' :
+    var msg = !any ? '尚未勾选。' : !cbs[0].checked ? '总分 ' + s + '：没有 profile 数据证明瓶颈，先测量；在此之前其他得分都不作数。' : s >= 5 ? '总分 ' + s + '：条件较好，可以做一个范围小的试点。' :
       s >= 2 ? '总分 ' + s + '：有机会，但先补齐缺项（测量、测试或人员）。' : '总分 ' + s + '：暂不建议迁移，先解决不利因素。';
     out.textContent = msg;
   }
