@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>09 实验：PyO3 加速 Python 热点</title><link rel="stylesheet" href="assets/style.css">
+<style>
+.p09-tbl td.num,.p09-tbl th.num{text-align:right;font-variant-numeric:tabular-nums}
+.p09-bar{height:12px;background:#d97706;border-radius:4px;min-width:2px}
+</style></head>
+<body><main>
+<span class="badge lv-prac">落地班 · 09</span>
+<h1>实验：用 PyO3 加速 Python 热点</h1>
+<p class="lead">学完本页，你能把一个 Python 词频统计热点改写成 Rust 扩展，用测试保证结果一致，并如实解释加速比。</p>
+
+<div class="card"><b>学习目标</b>
+<ul>
+<li>先写 Python 基线并 profile，确定热点</li>
+<li>用 PyO3 + maturin 写 Rust 扩展并在 Python 中调用</li>
+<li>用测试保证两个实现结果一致</li>
+<li>用基准脚本对比并解释加速比（含数据拷贝、GIL 释放的影响）</li>
+</ul>
+<p class="mut">前置知识：01–08 页；会用 pytest。预计用时：60 分钟。完整代码在仓库的 <code>labs/pyo3-hotspot/</code>。</p></div>
+
+<h2>1. 准备环境</h2>
+<p>需要 Python ≥ 3.9、cargo、maturin。以下数字都来自作者的一次实测：MacBook Pro（Apple M1 Pro，10 核），macOS，Python 3.13.5，rustc / cargo 1.100.1，pyo3 0.29。你的机器上结果会不同，请自己重跑。</p>
+<pre><code>cd labs/pyo3-hotspot
+pip install -r python/requirements.txt
+export CARGO_TARGET_DIR="$PWD/.cargo-target"   # 构建产物放这里，已被 gitignore，用完可删
+# cargo 找不到 Python 时：export PYO3_PYTHON="$(which python)"</code></pre>
+
+<h2>2. 基线与热点</h2>
+<p>热点：对大文本做词频统计。先把语义写死，两个实现都必须遵守：词 = 连续的 ASCII 字母数字，其余字符（含非 ASCII）都是分隔符；转 ASCII 小写；按（次数降序，词升序）排序取前 <code>top_n</code>。</p>
+<p>我们写两个 Python 基线：<code>word_freq_loop</code> 是逐字符手写循环，<code>word_freq_re</code> 是 <code>re</code> + <code>Counter</code>（热循环在 C 里）。只和前者比会夸大收益，后者才是公平对手。</p>
+<pre><code>"""纯 Python 基线：词频统计。
+
+语义（Rust 版必须完全一致）：
+- 词 = 连续的 ASCII 字母或数字 [A-Za-z0-9]；其他任何字符（含非 ASCII）都是分隔符
+- 词统一转为 ASCII 小写
+- 按 (次数降序, 词升序) 排序，取前 top_n 个；top_n == 0 返回 []
+- top_n &lt; 0 抛 ValueError；text 不是 str 抛 TypeError
+"""
+import re
+from collections import Counter
+
+_TOKEN = re.compile(r"[A-Za-z0-9]+")
+
+
+def _check(text, top_n):
+    if not isinstance(text, str):
+        raise TypeError("text must be str")
+    if top_n &lt; 0:
+        raise ValueError("top_n must be &gt;= 0")
+
+
+def word_freq_loop(text: str, top_n: int):
+    """逐字符循环的“朴素写法”：代表业务里常见的手写解析热点。"""
+    _check(text, top_n)
+    counts = {}
+    buf = []
+    for ch in text:
+        if ("a" &lt;= ch &lt;= "z") or ("A" &lt;= ch &lt;= "Z") or ("0" &lt;= ch &lt;= "9"):
+            buf.append(ch.lower())
+        elif buf:
+            w = "".join(buf)
+            counts[w] = counts.get(w, 0) + 1
+            buf.clear()
+    if buf:
+        w = "".join(buf)
+        counts[w] = counts.get(w, 0) + 1
+    return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:top_n]
+
+
+def word_freq_re(text: str, top_n: int):
+    """已优化的 Python：re + Counter，热循环在 C 里。这才是公平的对手。"""
+    _check(text, top_n)
+    counts = Counter(w.lower() for w in _TOKEN.findall(text))
+    return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:top_n]</code></pre>
+<p>用 <code>cProfile</code> 确认热点确实在这个函数里（第 08 页的流程）：</p>
+<pre><code>python - &lt;&lt;'EOF'
+import sys, cProfile, pstats
+sys.path[:0] = ["python", "bench"]
+from bench import make_corpus
+from wordfreq_py import word_freq_loop
+text = make_corpus(200_000)
+cProfile.run("word_freq_loop(text, 10)", "/tmp/p.prof")
+pstats.Stats("/tmp/p.prof").sort_stats("cumtime").print_stats(5)
+EOF</code></pre>
+<div class="tip">真实项目里先试便宜办法：更好的算法、向量化、缓存、多进程。本实验的 <code>re+Counter</code> 版就是“便宜办法”的代表。</div>
+
+<h2>3. 写 Rust 扩展</h2>
+<p>用 <code>maturin new -b pyo3</code> 生成骨架，改成下面的内容。核心逻辑放在不依赖 Python 的普通函数 <code>word_freq_core</code> 里，这样可以直接 <code>cargo test</code>；<code>#[pymodule]</code> 只做一层薄包装。</p>
+<h3>Cargo.toml</h3>
+<pre><code>[package]
+name = "fastwords"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "fastwords"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyo3 = "0.29.0"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1</code></pre>
+<h3>pyproject.toml</h3>
+<pre><code>[build-system]
+requires = ["maturin&gt;=1.16,&lt;2.0"]
+build-backend = "maturin"
+
+[project]
+name = "fastwords"
+requires-python = "&gt;=3.9"
+dynamic = ["version"]</code></pre>
+<h3>src/lib.rs</h3>
+<pre><code>//! fastwords：与 python/wordfreq_py.py 语义一致的词频统计。
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use std::collections::HashMap;
+
+/// 纯 Rust 核心，不依赖 Python，可直接 `cargo test`。
+pub fn word_freq_core(text: &amp;str, top_n: usize) -&gt; Vec&lt;(String, u64)&gt; {
+    let bytes = text.as_bytes();
+    let mut counts: HashMap&lt;Vec&lt;u8&gt;, u64&gt; = HashMap::new();
+    let mut buf: Vec&lt;u8&gt; = Vec::with_capacity(32); // 复用缓冲，避免每个词都分配
+    let mut flush = |buf: &amp;mut Vec&lt;u8&gt;| {
+        if buf.is_empty() {
+            return;
+        }
+        if let Some(c) = counts.get_mut(buf.as_slice()) {
+            *c += 1;
+        } else {
+            counts.insert(buf.clone(), 1);
+        }
+        buf.clear();
+    };
+    // 非 ASCII 字符的 UTF-8 字节都 &gt;= 0x80，不会误判为字母数字，等同于分隔符
+    for &amp;b in bytes {
+        if b.is_ascii_alphanumeric() {
+            buf.push(b.to_ascii_lowercase());
+        } else {
+            flush(&amp;mut buf);
+        }
+    }
+    flush(&amp;mut buf);
+
+    let mut items: Vec&lt;(String, u64)&gt; = counts
+        .into_iter()
+        // 只含 ASCII，from_utf8 一定成功
+        .map(|(k, v)| (String::from_utf8(k).unwrap(), v))
+        .collect();
+    items.sort_unstable_by(|a, b| b.1.cmp(&amp;a.1).then_with(|| a.0.cmp(&amp;b.0)));
+    items.truncate(top_n);
+    items
+}
+
+#[pymodule]
+mod fastwords {
+    use super::*;
+
+    /// word_freq(text, top_n) -&gt; list[tuple[str, int]]
+    #[pyfunction]
+    fn word_freq(py: Python&lt;'_&gt;, text: &amp;str, top_n: i64) -&gt; PyResult&lt;Vec&lt;(String, u64)&gt;&gt; {
+        if top_n &lt; 0 {
+            return Err(PyValueError::new_err("top_n must be &gt;= 0"));
+        }
+        // 计算阶段不碰 Python 对象，释放 GIL，别的线程可以同时跑
+        Ok(py.detach(|| word_freq_core(text, top_n as usize)))
+    }
+}
+// （cargo test 单元测试见 labs/pyo3-hotspot/rust/src/lib.rs）</code></pre>
+<div class="note">三个关键点：<br>
+1) 非 ASCII 字符的 UTF-8 字节都 ≥ 0x80，<code>is_ascii_alphanumeric</code> 不会误判，所以与 Python 版“非 ASCII 是分隔符”的语义一致。<br>
+2) <code>py.detach(...)</code> 释放 GIL；闭包里只能用 Rust 数据。（旧版 pyo3 里这个方法叫 <code>allow_threads</code>。）<br>
+3) 参数 <code>text: &amp;str</code> 直接借用 Python 字符串，不复制正文；只返回前 <code>top_n</code> 条，避免创建大量 Python 对象。</div>
+
+<h2>4. 构建与一致性测试</h2>
+<pre><code>(cd rust &amp;&amp; cargo test)                    # Rust 单元测试
+(cd rust &amp;&amp; maturin develop --release)     # 必须 --release
+python -m pytest tests -q</code></pre>
+<p>一致性测试的思路：同一批输入喂给三个实现，断言结果逐项相等。重点是边界：</p>
+<ul>
+<li>空串、只有空白或标点、<code>top_n == 0</code>、<code>top_n</code> 大于词数</li>
+<li>次数相同时按词升序（排序稳定性是常见分歧点）</li>
+<li>非 ASCII：<code>café</code>、中文、emoji，以及开尔文符号 U+212A（Unicode 小写会变成 <code>k</code>，而我们的语义里它仍是分隔符）</li>
+<li>错误类型：负数 <code>top_n</code> 得 <code>ValueError</code>，非 <code>str</code> 得 <code>TypeError</code></li>
+<li>固定种子的随机语料 200 组</li>
+</ul>
+<p>作者本机结果：<code>cargo test</code> 5 项通过；<code>pytest</code> 22 项通过。</p>
+
+<h2>5. 基准</h2>
+<pre><code>python bench/bench.py            # 默认 200 万词，约 13.5 MB
+python bench/bench_threads.py    # GIL 实验</code></pre>
+<p>测量条件：固定种子的合成近 Zipf 语料；预热 2 次，重复 7 次，取中位数；<code>top_n=10</code>；不含 import 与语料生成时间。</p>
+<table class="p09-tbl" id="p09-res">
+<tr><th>实现</th><th class="num">中位数 (ms)</th><th class="num">最小值 (ms)</th><th class="num">相对 loop</th><th class="num">相对 re+Counter</th><th>对比</th></tr>
+<tr><td>python loop</td><td class="num">1845.5</td><td class="num">1735.6</td><td class="num">1.0x</td><td class="num">0.3x</td><td><div class="p09-bar" data-ms="1845.5"></div></td></tr>
+<tr><td>python re+Counter</td><td class="num">542.7</td><td class="num">476.4</td><td class="num">3.4x</td><td class="num">1.0x</td><td><div class="p09-bar" data-ms="542.7"></div></td></tr>
+<tr><td>rust (PyO3)</td><td class="num">85.7</td><td class="num">80.7</td><td class="num">21.5x</td><td class="num">6.3x</td><td><div class="p09-bar" data-ms="85.7"></div></td></tr>
+</table>
+<p class="mut">M1 Pro / Python 3.13.5 / rustc 1.100.1 / pyo3 0.29 / <code>--release</code>（lto）。同一脚本在 2 万词的小语料上：Rust 1.7 ms，re+Counter 6.9 ms，loop 18.9 ms，相对 re+Counter 约 4.1x。</p>
+
+<h3>读数</h3>
+<ul>
+<li>对手不同，结论不同：21.5x 是对逐字符循环，6.3x 才是对已优化 Python。汇报收益时用后者。</li>
+<li>输入越小，固定开销（参数解析、返回转换）占比越高，加速比越低。</li>
+</ul>
+
+<h2>6. 踩坑：GIL、拷贝、加速有限</h2>
+<div class="grid g2">
+<div class="card"><b>GIL 要主动释放</b>
+<p>Rust 函数被 Python 调用时仍持有 GIL。计算部分用 <code>py.detach</code> 包起来才能让别的 Python 线程并行。实测（语料切 4 份，4 线程）：</p>
+<table>
+<tr><th>实现</th><th>串行 ms</th><th>4 线程 ms</th><th>加速</th></tr>
+<tr><td>python re+Counter</td><td>484.2</td><td>491.8</td><td>0.98x</td></tr>
+<tr><td>rust (PyO3)</td><td>84.8</td><td>22.9</td><td>3.70x</td></tr>
+</table>
+<p class="mut">闭包内不能访问 Python 对象；机器有 10 核，4 线程没到 4x，属正常。</p></div>
+<div class="card"><b>跨边界的拷贝</b>
+<p><code>&amp;str</code> 参数借用 Python 字符串的 UTF-8 缓存，通常不复制正文；返回 <code>Vec&lt;(String, u64)&gt;</code> 会为每个元素新建 Python 对象。因此只返回 <code>top_n</code> 条。若返回整张词表，转换成本会明显上升。</p>
+<p>传 <code>list[str]</code> 的接口则要逐个元素转换，拷贝量更大。尽量传大块数据、少次调用。</p></div>
+<div class="card"><b>加速有限的情形</b>
+<ul><li>热点已在 C 里（正则、NumPy、<code>Counter</code>）：本例只剩 6.3x，NumPy 向量化通常更小</li>
+<li>输入很小或调用很频繁</li>
+<li>瓶颈是 IO 或等待</li></ul></div>
+<div class="card"><b>语义差异</b>
+<p>Python 的 <code>str.lower()</code>、<code>isalnum()</code> 是 Unicode 感知的，Rust 的对应方法规则不同。本实验把词限定在 ASCII 并用测试固化。含孤立代理字符（lone surrogate）的字符串在 Rust 版会抛 <code>UnicodeEncodeError</code>，基线不会，这是已知差异，没有写进一致性测试。</p>
+<p>另外 <code>maturin develop</code> 不加 <code>--release</code> 是未优化版，不能用来做基准。</p></div>
+</div>
+
+<h2>7. 小测验</h2>
+<div class="quiz" data-answer="2"><b>为什么汇报加速比时，应该以 <code>re+Counter</code> 而不是逐字符循环为基线？</b>
+<button class="btn opt" type="button">A. 因为循环版的结果不正确</button>
+<button class="btn opt" type="button">B. 因为 Rust 无法和循环版比较</button>
+<button class="btn opt" type="button">C. 因为它代表迁移前就能得到的“便宜优化”，用循环版会夸大迁移收益</button>
+<div class="qe">解析：两者结果一致（测试保证），都能比较。关键是迁移的真实收益 = 相对“最好的非迁移方案”的提升。本实验为 6.3x，而不是 21.5x。</div></div>
+
+<div class="quiz" data-answer="1"><b>在 4 个 Python 线程里分别调用 Rust 的 <code>word_freq</code>，要获得接近并行的加速，必须做什么？</b>
+<button class="btn opt" type="button">A. 改用多进程，线程里不可能并行</button>
+<button class="btn opt" type="button">B. 在 Rust 计算阶段用 <code>py.detach</code> 释放 GIL，且闭包内只处理 Rust 数据</button>
+<button class="btn opt" type="button">C. 把 <code>--release</code> 换成 debug 构建</button>
+<div class="qe">解析：扩展默认持有 GIL，不释放就会被串行化。释放后计算不再需要解释器，其他线程可同时运行；本实验实测 3.70x。debug 构建只会更慢。</div></div>
+
+<div class="quiz" data-answer="0"><b>下面哪项最可能让加速比变小？</b>
+<button class="btn opt" type="button">A. 输入很小、调用很频繁，或返回体积很大的结果列表</button>
+<button class="btn opt" type="button">B. 一次传入大文本，只返回前 10 条</button>
+<button class="btn opt" type="button">C. 在热点里使用 <code>&amp;str</code> 借用参数</button>
+<div class="qe">解析：固定调用开销与返回对象的创建成本不会随 Rust 变快而消失，B、C 都是在减少这类成本。</div></div>
+
+<h2>8. 练习</h2>
+<details class="exercise"><summary>练习：返回整张词表，测量转换成本</summary>
+<p>新增 <code>word_freq_all(text)</code>（返回全部词，不截断），在 Python 与 Rust 里各写一份，加入一致性测试，再跑基准，对比 <code>top_n=10</code> 与返回全部时 Rust 的耗时与加速比。写下你的数字与解释。验收标准：<code>cargo test</code>、<code>pytest</code> 通过；README 增加你的实测表格和机器信息。</p>
+<details><summary>参考答案</summary>
+<pre><code>// rust/src/lib.rs：在 #[pymodule] mod 里增加（top_n 取 usize::MAX 即不截断）
+#[pyfunction]
+fn word_freq_all(py: Python&lt;'_&gt;, text: &amp;str) -&gt; Vec&lt;(String, u64)&gt; {
+    py.detach(|| word_freq_core(text, usize::MAX))
+}
+
+# Python 版：word_freq_re(text, len(text) + 1) 即可（top_n 大于词数不会截断）
+# 预期趋势：返回条目数从 10 增到数万，Rust 的耗时上升（主要是创建 Python 对象与排序），
+# 加速比下降。具体数字以你机器上的实测为准，不要沿用本页数字。</code></pre></details>
+</details>
+
+<details class="exercise"><summary>练习：Unicode 词</summary>
+<p>把词的定义改为“Unicode 字母数字”，使 <code>café</code> 成为一个词。找出 Python 的 <code>str.isalnum()</code> 与 Rust 的 <code>char::is_alphanumeric()</code> 行为不一致的字符，并决定如何让两边一致。</p>
+<details><summary>参考答案</summary>
+<p>思路：用 Python 遍历全部码点，逐个与 Rust 返回的集合对比（可写一个 <code>is_alnum(cp)</code> 导出函数批量比较）。已知两边都以 Unicode 属性为依据但版本与定义不完全相同，且大小写转换也有差异（如开尔文符号、<code>ß</code>）。可行的取舍：要么保持 ASCII 语义，要么在 Rust 侧只信任一份码点表（由 Python 生成并写入测试），保证两边同一数据源。</p></details>
+</details>
+
+<h2>9. 清理与小结</h2>
+<pre><code>rm -rf labs/pyo3-hotspot/.cargo-target    # Rust 构建产物很占空间
+pip uninstall -y fastwords</code></pre>
+<ul>
+<li>先写清语义和测试，再迁移；以最好的 Python 方案作基线。</li>
+<li>Rust 扩展要 <code>--release</code>、释放 GIL、少拷贝、批量调用。</li>
+<li>数字只在你的机器上有效，每次迁移都要自己量。</li>
+</ul>
+<p>下一步：第 10 页把一个小型 Python CLI 用 Rust 重写。</p>
+</main>
+<script src="assets/common.js"></script>
+<script>
+(function(){
+  // 条形图：按耗时比例，最慢者 100%
+  var bars=document.querySelectorAll('.p09-bar');
+  var mx=Math.max.apply(null,[].map.call(bars,function(b){return +b.dataset.ms;}));
+  [].forEach.call(bars,function(b){b.style.width=(+b.dataset.ms/mx*100)+'%';});
+})();
+</script>
+</body></html>
