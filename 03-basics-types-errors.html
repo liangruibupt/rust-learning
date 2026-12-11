@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03 类型系统与错误处理</title><link rel="stylesheet" href="assets/style.css">
+<style>
+.p03-box{border:1px solid var(--line,#444);border-radius:8px;padding:12px 14px;margin:12px 0}
+.p03-box input{padding:6px 8px;border-radius:6px;border:1px solid var(--line,#555);background:var(--panel2);color:inherit;font-family:ui-monospace,Menlo,Consolas,monospace;width:14em}
+.p03-res{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;margin-top:8px;padding:8px 12px;border-radius:6px;background:var(--panel2);border-left:3px solid var(--ok);white-space:pre-wrap}
+.p03-res.bad{border-left-color:var(--bad)}
+</style></head>
+<body><main>
+<span class="badge lv-basic">基础班 · 03</span>
+<h1>类型系统与错误处理</h1>
+<p class="lead">学完本页你能用 struct、enum、trait 和泛型建模，并用 Option、Result 与 <code>?</code> 写出显式的错误处理。</p>
+
+<div class="card"><b>学习目标</b>
+<ul>
+<li>定义 struct 与 impl，使用 enum 与 <code>match</code> 做穷尽匹配</li>
+<li>用 trait 定义共享行为，写带 trait bound 的泛型函数</li>
+<li>用 <code>Option</code> 取代 null，用 <code>Result</code> 与 <code>?</code> 处理错误</li>
+<li>区分 panic 与可恢复错误，会用 <code>thiserror</code> / <code>anyhow</code> 的基本场景</li>
+<li>对照 Java 异常与 Python 异常，说明显式错误传播的取舍</li>
+</ul>
+<p class="mut">前置知识：第 01、02 页。预计用时：50 分钟</p></div>
+
+<h2>1. struct 与 impl</h2>
+<p>struct 只放数据，方法写在 <code>impl</code> 块里。没有继承，也没有构造函数语法，习惯用关联函数 <code>new</code>。</p>
+<pre><code>#[derive(Debug, Clone, PartialEq)]
+struct Point {
+    x: f64,
+    y: f64,
+}
+
+impl Point {
+    // 关联函数（没有 self），类似静态工厂方法
+    fn new(x: f64, y: f64) -> Self {
+        Self { x, y }
+    }
+
+    // &amp;self：只读借用自己
+    fn distance(&amp;self, other: &amp;Point) -> f64 {
+        ((self.x - other.x).powi(2) + (self.y - other.y).powi(2)).sqrt()
+    }
+
+    // &amp;mut self：可修改自己
+    fn translate(&amp;mut self, dx: f64, dy: f64) {
+        self.x += dx;
+        self.y += dy;
+    }
+}
+
+fn main() {
+    let a = Point::new(0.0, 0.0);
+    let mut b = Point::new(3.0, 4.0);
+    println!("{}", a.distance(&amp;b)); // 5
+    b.translate(1.0, 0.0);
+    println!("{:?}", b);            // Point { x: 4.0, y: 4.0 }
+}</code></pre>
+<div class="tip"><code>#[derive(...)]</code> 让编译器自动生成 trait 实现（调试输出、克隆、比较等），相当于 Java 的 Lombok 注解或 Python 的 <code>dataclass</code>，但在编译期展开。</div>
+
+<h2>2. enum 与 match</h2>
+<p>Rust 的 enum 是“带数据的和类型”（sum type）：每个变体可携带不同的数据。Java 的 enum 只是常量集合，更接近的是 sealed interface + record；Python 没有直接对应物。</p>
+<div class="codetabs">
+  <div class="tabbar">
+    <button class="btn" data-lang="java" type="button">Java</button>
+    <button class="btn" data-lang="python" type="button">Python</button>
+    <button class="btn" data-lang="rust" type="button">Rust</button>
+  </div>
+  <div class="tabpane" data-lang="java"><pre><code>// Java 17+：sealed interface + record + switch 模式匹配（Java 21 起正式）
+sealed interface Shape permits Circle, Rect, Unit {}
+record Circle(double r) implements Shape {}
+record Rect(double w, double h) implements Shape {}
+record Unit() implements Shape {}
+
+static double area(Shape s) {
+    return switch (s) {
+        case Circle c -&gt; Math.PI * c.r() * c.r();
+        case Rect r -&gt; r.w() * r.h();
+        case Unit u -&gt; 1.0;
+    };
+}</code></pre></div>
+  <div class="tabpane" data-lang="python"><pre><code>import math
+from dataclasses import dataclass
+
+@dataclass
+class Circle:
+    r: float
+
+@dataclass
+class Rect:
+    w: float
+    h: float
+
+class Unit: pass
+
+def area(s):
+    match s:                     # Python 3.10+，不检查是否穷尽
+        case Circle(r=r):
+            return math.pi * r * r
+        case Rect(w=w, h=h):
+            return w * h
+        case Unit():
+            return 1.0</code></pre></div>
+  <div class="tabpane" data-lang="rust"><pre><code>use std::f64::consts::PI;
+
+enum Shape {
+    Circle(f64),
+    Rect { w: f64, h: f64 },
+    Unit,
+}
+
+fn area(s: &amp;Shape) -> f64 {
+    match s {
+        Shape::Circle(r) => PI * r * r,
+        Shape::Rect { w, h } => w * h,
+        Shape::Unit => 1.0,
+    }   // 少写任何一个变体都会编译失败：non-exhaustive patterns
+}
+
+fn main() {
+    println!("{:.2}", area(&amp;Shape::Circle(1.0)));         // 3.14
+    println!("{}", area(&amp;Shape::Rect { w: 2.0, h: 3.0 })); // 6
+    println!("{}", area(&amp;Shape::Unit));                  // 1
+}</code></pre></div>
+  <div class="cap">三者表达同一个“形状”模型。Rust 的 <code>match</code> 必须穷尽所有变体，新增变体时所有漏处理的 match 都会在编译期报错。</div>
+</div>
+
+<h2>3. trait 与泛型</h2>
+<p>trait 定义一组共享行为，接近 Java 的 interface（可带默认实现），或 Python 的协议（Protocol）。类型通过 <code>impl Trait for Type</code> 声明实现。</p>
+<pre><code>trait Summary {
+    fn author(&amp;self) -> String;
+
+    // 默认实现，可被覆盖
+    fn summarize(&amp;self) -> String {
+        format!("(来自 {} 的内容)", self.author())
+    }
+}
+
+struct Post {
+    user: String,
+    body: String,
+}
+
+impl Summary for Post {
+    fn author(&amp;self) -> String {
+        self.user.clone()
+    }
+}
+
+// 泛型函数 + trait bound：只接受实现了 Summary 的类型
+fn print_summary&lt;T: Summary&gt;(item: &amp;T) {
+    println!("{}", item.summarize());
+}
+
+fn main() {
+    let p = Post { user: "alice".to_string(), body: "hello".to_string() };
+    print_summary(&amp;p);          // (来自 alice 的内容)
+    println!("{}", p.body.len()); // 5
+}</code></pre>
+<h3>带多个 bound 的泛型函数</h3>
+<pre><code>// T 必须可比较大小，且可按位复制（避免 move 出切片）
+fn largest&lt;T: PartialOrd + Copy&gt;(items: &amp;[T]) -> T {
+    let mut max = items[0];       // 空切片会 panic，这里只做演示
+    for &amp;x in items {
+        if x > max {
+            max = x;
+        }
+    }
+    max
+}
+
+fn main() {
+    println!("{}", largest(&amp;[3, 9, 2]));        // 9
+    println!("{}", largest(&amp;[1.5, 0.2]));       // 1.5
+    println!("{}", largest(&amp;['a', 'z', 'm']));  // z
+}</code></pre>
+<p>也可以写成 <code>where</code> 子句让签名更清晰：<code>fn largest&lt;T&gt;(items: &amp;[T]) -&gt; T where T: PartialOrd + Copy</code>。泛型在编译期为每个具体类型生成专门代码（单态化），所以没有运行时分发开销，也不会像 Java 泛型那样类型擦除。</p>
+<div class="note">对 trait 的要求在调用处检查：<code>largest(&amp;[Point::new(0.0,0.0)])</code> 会编译失败，因为 <code>Point</code> 没有实现 <code>PartialOrd</code>。动态分发（<code>dyn Trait</code>）见第 06 页。</div>
+
+<h2>4. Option：用类型取代 null</h2>
+<p>Rust 没有 null。“可能没有值”用标准库的 <code>Option&lt;T&gt;</code> 表示，它是 enum：<code>Some(T)</code> 或 <code>None</code>。编译器强迫你处理 <code>None</code>，所以没有 <code>NullPointerException</code> 和 <code>AttributeError: 'NoneType'</code>。</p>
+<pre><code>fn find_user(id: u32) -> Option&lt;&amp;'static str&gt; {
+    match id {
+        1 => Some("alice"),
+        2 => Some("bob"),
+        _ => None,
+    }
+}
+
+fn main() {
+    // 1) match
+    match find_user(1) {
+        Some(name) => println!("找到 {name}"),
+        None => println!("没有"),
+    }
+    // 2) if let：只关心一种情况
+    if let Some(name) = find_user(2) {
+        println!("找到 {name}");
+    }
+    // 3) 组合子：提供默认值 / 变换
+    let n = find_user(9).unwrap_or("匿名");
+    let len = find_user(1).map(|s| s.len()).unwrap_or(0);
+    println!("{n} {len}"); // 匿名 5
+}</code></pre>
+
+<h2>5. Result 与 ? 运算符</h2>
+<p>可能失败的操作返回 <code>Result&lt;T, E&gt;</code>：<code>Ok(T)</code> 或 <code>Err(E)</code>。失败是返回值的一部分，签名里就能看到。<code>?</code> 的含义：是 <code>Ok</code> 就取出值继续；是 <code>Err</code> 就立刻从当前函数返回这个错误（必要时通过 <code>From</code> 自动转换错误类型）。</p>
+<pre><code>use std::num::ParseIntError;
+
+fn parse_sum(a: &amp;str, b: &amp;str) -> Result&lt;i32, ParseIntError&gt; {
+    let x: i32 = a.trim().parse()?;   // 失败则提前返回 Err
+    let y: i32 = b.trim().parse()?;
+    Ok(x + y)
+}
+
+fn main() {
+    println!("{:?}", parse_sum("1", " 2 "));  // Ok(3)
+    println!("{:?}", parse_sum("1", "x"));    // Err(ParseIntError { kind: InvalidDigit })
+
+    match parse_sum("10", "20") {
+        Ok(v) => println!("和是 {v}"),
+        Err(e) => println!("出错：{e}"),
+    }
+}</code></pre>
+<h3>试一试：<code>"…".parse::&lt;i32&gt;()</code> 会返回什么</h3>
+<div class="p03-box">
+<label>输入字符串：<input id="p03-in" type="text" value="42" autocomplete="off"></label>
+<div class="p03-res" id="p03-res"></div>
+<p class="mut">注意 Rust 的 <code>parse</code> 不会自动去掉空白（上面例子里先 <code>trim()</code> 的原因），也不接受 <code>1_000</code>、<code>0x10</code>。</p>
+</div>
+
+<h2>6. panic 与可恢复错误</h2>
+<table>
+<tr><th></th><th>panic</th><th>Result</th></tr>
+<tr><td>含义</td><td>程序遇到了不应出现的状态（bug）</td><td>预期内可能发生的失败（输入错误、IO 失败）</td></tr>
+<tr><td>例子</td><td>数组越界、<code>unwrap()</code> 于 <code>None</code>、<code>unreachable!()</code></td><td>文件不存在、解析失败、网络超时</td></tr>
+<tr><td>处理</td><td>默认终止当前线程并打印回溯</td><td>调用方用 <code>match</code> 或 <code>?</code> 决定</td></tr>
+<tr><td>使用建议</td><td>测试、原型、确信不可能失败时（用 <code>expect("原因")</code> 写明理由）</td><td>库与业务代码的默认选择</td></tr>
+</table>
+<div class="note">不要在业务代码里到处 <code>unwrap()</code>。它等价于“这里失败就让进程崩溃”。</div>
+
+<h3>自定义错误：thiserror 与 anyhow</h3>
+<p>这两个是第三方 crate（用 <code>cargo add thiserror anyhow</code> 添加）。经验法则：<b>写库用 thiserror 定义具体错误类型，写应用/二进制用 anyhow 汇总错误并加上下文</b>。</p>
+<pre><code>// Cargo.toml: thiserror = "1"
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+enum ConfigError {
+    #[error("读取配置失败: {0}")]
+    Io(#[from] std::io::Error),          // #[from] 让 ? 自动转换
+    #[error("端口无效: {0}")]
+    Port(#[from] std::num::ParseIntError),
+}
+
+fn load_port(path: &amp;str) -> Result&lt;u16, ConfigError&gt; {
+    let text = std::fs::read_to_string(path)?;   // io::Error -> ConfigError::Io
+    Ok(text.trim().parse()?)                     // ParseIntError -> ConfigError::Port
+}</code></pre>
+<pre><code>// Cargo.toml: anyhow = "1"
+use anyhow::{Context, Result};
+
+fn main() -> Result&lt;()&gt; {
+    let text = std::fs::read_to_string("config.txt")
+        .context("读取 config.txt 失败")?;        // 给错误附加上下文
+    let port: u16 = text.trim().parse().context("端口不是合法数字")?;
+    println!("端口 {port}");
+    Ok(())
+}</code></pre>
+
+<h2>7. 对照：Java 异常与 Python 异常</h2>
+<div class="codetabs">
+  <div class="tabbar">
+    <button class="btn" data-lang="java" type="button">Java</button>
+    <button class="btn" data-lang="python" type="button">Python</button>
+    <button class="btn" data-lang="rust" type="button">Rust</button>
+  </div>
+  <div class="tabpane" data-lang="java"><pre><code>static int parseSum(String a, String b) {
+    // NumberFormatException 是非受检异常，签名里看不出来
+    return Integer.parseInt(a.trim()) + Integer.parseInt(b.trim());
+}
+
+try {
+    System.out.println(parseSum("1", "x"));
+} catch (NumberFormatException e) {
+    System.out.println("出错：" + e.getMessage());
+}</code></pre></div>
+  <div class="tabpane" data-lang="python"><pre><code>def parse_sum(a: str, b: str) -&gt; int:
+    # ValueError 不会出现在签名里
+    return int(a.strip()) + int(b.strip())
+
+try:
+    print(parse_sum("1", "x"))
+except ValueError as e:
+    print(f"出错：{e}")</code></pre></div>
+  <div class="tabpane" data-lang="rust"><pre><code>use std::num::ParseIntError;
+
+fn parse_sum(a: &amp;str, b: &amp;str) -> Result&lt;i32, ParseIntError&gt; {
+    Ok(a.trim().parse::&lt;i32&gt;()? + b.trim().parse::&lt;i32&gt;()?)
+}
+
+fn main() {
+    match parse_sum("1", "x") {
+        Ok(v) => println!("{v}"),
+        Err(e) => println!("出错：{e}"),
+    }
+}</code></pre></div>
+  <div class="cap">Java 非受检异常和 Python 异常都是隐式传播，调用方不看文档就不知道会抛什么；Rust 把失败写进返回类型，漏处理会得到编译警告或错误。</div>
+</div>
+<table>
+<tr><th>取舍</th><th>异常（Java/Python）</th><th>Result（Rust）</th></tr>
+<tr><td>可见性</td><td>隐式，容易漏处理</td><td>显式，在签名里</td></tr>
+<tr><td>代码量</td><td>正常路径简洁，错误处理集中</td><td>每层需 <code>?</code> 或 match，稍啰嗦</td></tr>
+<tr><td>性能</td><td>抛出时要捕获栈，代价高</td><td>只是普通返回值</td></tr>
+<tr><td>重构安全</td><td>新增异常不会让旧调用方编译失败</td><td>修改错误类型会让受影响处在编译期暴露</td></tr>
+</table>
+
+<h2>8. 小测验</h2>
+<div class="quiz" data-answer="0"><b>Q1：给 <code>enum Shape</code> 新增一个变体后，原有的 <code>match</code> 没有处理它，会怎样？</b>
+<button class="btn opt" type="button">A. 编译失败（非穷尽匹配）</button>
+<button class="btn opt" type="button">B. 运行到该变体时才 panic</button>
+<button class="btn opt" type="button">C. 自动走默认分支</button>
+<div class="qe">解析：A 正确。match 必须穷尽，这让新增变体时漏改的地方在编译期暴露。只有显式写了 <code>_ =&gt;</code> 通配分支才会走默认分支，所以也要谨慎使用通配符。</div></div>
+<div class="quiz" data-answer="2"><b>Q2：<code>fn f() -&gt; Result&lt;i32, ParseIntError&gt;</code> 里，<code>"x".parse::&lt;i32&gt;()?</code> 失败时发生什么？</b>
+<button class="btn opt" type="button">A. 抛出异常，由上层 try/catch 捕获</button>
+<button class="btn opt" type="button">B. 返回 0</button>
+<button class="btn opt" type="button">C. 函数立刻返回 <code>Err(...)</code></button>
+<div class="qe">解析：C 正确。<code>?</code> 对 Err 做提前返回；Rust 没有异常机制，A 错；不会提供默认值，B 错。</div></div>
+<div class="quiz" data-answer="1"><b>Q3：下面哪种情况适合 panic（或 <code>expect</code>），而不是返回 Result？</b>
+<button class="btn opt" type="button">A. 用户输入的文件不存在</button>
+<button class="btn opt" type="button">B. 程序内部不变量被破坏，说明代码有 bug</button>
+<button class="btn opt" type="button">C. 网络请求超时</button>
+<div class="qe">解析：B 正确。A、C 是预期内的运行时失败，应让调用方决定如何恢复；B 是 bug，继续运行没有意义。</div></div>
+
+<h2>9. 练习</h2>
+<details class="exercise"><summary>练习：用 enum 建模并实现 area，再写一个返回 Result 的解析函数</summary>
+<p>1) 定义 <code>enum Cmd { Add(i32, i32), Neg(i32), Quit }</code> 与 <code>fn eval(c: &amp;Cmd) -&gt; Option&lt;i32&gt;</code>（<code>Quit</code> 返回 <code>None</code>）。<br>
+2) 写 <code>fn parse_cmd(s: &amp;str) -&gt; Result&lt;Cmd, String&gt;</code>，支持 <code>"add 1 2"</code>、<code>"neg 5"</code>、<code>"quit"</code>，其他输入返回带说明的 <code>Err</code>。验收：<code>eval(&amp;parse_cmd("add 1 2").unwrap())</code> 为 <code>Some(3)</code>，<code>parse_cmd("add 1")</code> 为 <code>Err</code>。</p>
+<details><summary>参考答案</summary>
+<pre><code>#[derive(Debug)]
+enum Cmd {
+    Add(i32, i32),
+    Neg(i32),
+    Quit,
+}
+
+fn eval(c: &amp;Cmd) -> Option&lt;i32&gt; {
+    match c {
+        Cmd::Add(a, b) => Some(a + b),
+        Cmd::Neg(a) => Some(-a),
+        Cmd::Quit => None,
+    }
+}
+
+fn parse_cmd(s: &amp;str) -> Result&lt;Cmd, String&gt; {
+    let parts: Vec&lt;&amp;str&gt; = s.split_whitespace().collect();
+    let num = |t: &amp;str| t.parse::&lt;i32&gt;().map_err(|e| format!("无效数字 {t}: {e}"));
+    match parts.as_slice() {
+        ["add", a, b] => Ok(Cmd::Add(num(*a)?, num(*b)?)),
+        ["neg", a] => Ok(Cmd::Neg(num(*a)?)),
+        ["quit"] => Ok(Cmd::Quit),
+        _ => Err(format!("无法识别的命令: {s}")),
+    }
+}
+
+fn main() {
+    println!("{:?}", eval(&amp;parse_cmd("add 1 2").unwrap())); // Some(3)
+    println!("{:?}", parse_cmd("add 1"));                    // Err("无法识别的命令: add 1")
+}</code></pre></details>
+</details>
+
+<h2>10. 小结</h2>
+<ul>
+<li>struct + impl 承载数据与方法，enum + match 表达“多种情况之一”并强制穷尽；trait + 泛型提供编译期多态。</li>
+<li>没有 null 与异常：用 <code>Option</code> 表示“可能没有”，用 <code>Result</code> 和 <code>?</code> 表示“可能失败”。</li>
+<li>bug 用 panic，预期失败用 Result；库用 thiserror，应用用 anyhow。</li>
+</ul>
+<p><b>下一步：</b>下一页把 Rust、Java、Python 在内存、类型、并发、性能与选型上做一次系统对照。</p>
+</main>
+<script src="assets/common.js"></script>
+<script>
+(function () {
+  var inp = document.getElementById('p03-in'), res = document.getElementById('p03-res');
+  function upd() {
+    var s = inp.value, ok = true, t;
+    if (s === '') { ok = false; t = 'Err(ParseIntError { kind: Empty })'; }
+    else if (!/^[+-]?[0-9]+$/.test(s)) { ok = false; t = 'Err(ParseIntError { kind: InvalidDigit })'; }
+    else {
+      var n = BigInt(s);
+      if (n > 2147483647n) { ok = false; t = 'Err(ParseIntError { kind: PosOverflow })'; }
+      else if (n < -2147483648n) { ok = false; t = 'Err(ParseIntError { kind: NegOverflow })'; }
+      else t = 'Ok(' + n.toString() + ')';
+    }
+    res.textContent = t;
+    res.className = 'p03-res' + (ok ? '' : ' bad');
+  }
+  inp.addEventListener('input', upd); upd();
+})();
+</script>
+</body></html>

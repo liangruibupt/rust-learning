@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>02 所有权、借用与生命周期</title><link rel="stylesheet" href="assets/style.css">
+<style>
+.p02-sim{border:1px solid var(--line,#444);border-radius:8px;padding:12px 14px;margin:12px 0}
+.p02-btns{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.p02-state{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;margin:6px 0}
+.p02-msg{font-size:14px;padding:8px 12px;border-radius:6px;background:var(--panel2);border-left:3px solid var(--ok)}
+.p02-msg.bad{border-left-color:var(--bad)}
+</style></head>
+<body><main>
+<span class="badge lv-basic">基础班 · 02</span>
+<h1>所有权、借用与生命周期</h1>
+<p class="lead">学完本页你能读懂常见的借用检查报错并改对，并解释 Rust 为什么不需要 GC。</p>
+
+<div class="card"><b>学习目标</b>
+<ul>
+<li>复述三条所有权规则，区分 move 与 Copy</li>
+<li>区分 <code>&amp;T</code> 与 <code>&amp;mut T</code>，说出“同一时刻要么多读要么一写”的原因</li>
+<li>读懂常见借用检查报错并改对</li>
+<li>理解生命周期标注 <code>'a</code> 表达的是引用间的关系，会写简单函数签名</li>
+<li>对照 Java 引用/GC 和 Python 引用计数，说明 Rust 为什么不需要 GC</li>
+</ul>
+<p class="mut">前置知识：第 01 页。预计用时：45 分钟</p></div>
+
+<h2>1. 为什么需要所有权</h2>
+<p>在 Java 和 Python 里，多个变量可以指向同一个对象，谁都能改它，由 GC 或引用计数在“没人用了”时回收。Rust 反过来：<b>每个值同一时刻只有一个拥有者</b>，拥有者离开作用域，值就被释放。要共享，就“借用”。</p>
+<div class="codetabs">
+  <div class="tabbar">
+    <button class="btn" data-lang="java" type="button">Java</button>
+    <button class="btn" data-lang="python" type="button">Python</button>
+    <button class="btn" data-lang="rust" type="button">Rust</button>
+  </div>
+  <div class="tabpane" data-lang="java"><pre><code>import java.util.*;
+
+public class Main {
+    public static void main(String[] args) {
+        List&lt;Integer&gt; a = new ArrayList&lt;&gt;();
+        List&lt;Integer&gt; b = a;   // b 和 a 指向同一个对象
+        b.add(1);
+        System.out.println(a); // [1]，a 也被改了
+    }
+}</code></pre></div>
+  <div class="tabpane" data-lang="python"><pre><code>a = []
+b = a          # 引用计数 +1，a 和 b 是同一个列表
+b.append(1)
+print(a)       # [1]，a 也被改了</code></pre></div>
+  <div class="tabpane" data-lang="rust"><pre><code>fn main() {
+    let a = vec![0];
+    let mut b = a;      // 所有权 move 给 b，a 不再可用
+    b.push(1);
+    println!("{:?}", b); // [0, 1]
+    // println!("{:?}", a); // 取消注释会编译失败：borrow of moved value
+}</code></pre></div>
+  <div class="cap">Java/Python 靠运行时（GC、引用计数）追踪“谁还在用”；Rust 在编译期让“谁负责释放”只有一个答案。</div>
+</div>
+
+<h2>2. 三条所有权规则与 move</h2>
+<div class="card"><ol>
+<li>每个值都有一个拥有者（owner）。</li>
+<li>同一时刻只能有一个拥有者。</li>
+<li>拥有者离开作用域，值被丢弃（drop）。</li>
+</ol></div>
+<pre><code>fn main() {
+    let s1 = String::from("hi");
+    let s2 = s1;              // move：s1 失效
+    println!("{s2}");
+    // println!("{s1}");      // error[E0382]: borrow of moved value: `s1`
+}                             // s2 离开作用域，String 的堆内存在此释放</code></pre>
+<p>函数传参同样是 move：</p>
+<pre><code>fn consume(s: String) {
+    println!("{s}");
+}   // s 在这里被 drop
+
+fn main() {
+    let s = String::from("hello");
+    consume(s);
+    // println!("{s}");   // error[E0382]：s 已经 move 进函数
+}</code></pre>
+<h3>Copy 与 Clone</h3>
+<p>整数、浮点、布尔、字符，以及只包含这些类型的元组/数组，实现了 <code>Copy</code>：赋值是按位复制，原变量仍可用。<code>String</code>、<code>Vec</code> 持有堆内存，没有 <code>Copy</code>；想要两份，显式调用 <code>.clone()</code>（深拷贝，有开销）。</p>
+<pre><code>fn main() {
+    let x = 5;
+    let y = x;                 // i32 是 Copy
+    println!("{x} {y}");       // 都能用
+
+    let s1 = String::from("hi");
+    let s2 = s1.clone();       // 显式深拷贝
+    println!("{s1} {s2}");     // 都能用
+}</code></pre>
+
+<h2>3. 借用：&amp;T 与 &amp;mut T</h2>
+<p>不想转移所有权时，传引用。<code>&amp;T</code> 是共享（只读）借用，<code>&amp;mut T</code> 是独占（可写）借用。</p>
+<pre><code>fn len(s: &amp;String) -> usize {
+    s.len()
+}
+
+fn push_world(s: &amp;mut String) {
+    s.push_str(" world");
+}
+
+fn main() {
+    let mut s = String::from("hello");
+    println!("{}", len(&amp;s));   // 5，只读借用，s 仍归 main
+    push_world(&amp;mut s);        // 可写借用，要求 s 本身是 mut
+    println!("{s}");           // hello world
+}</code></pre>
+<div class="card"><b>借用规则：同一时刻，要么有任意多个 <code>&amp;T</code>，要么只有一个 <code>&amp;mut T</code>；引用不能比被引用的值活得更久。</b></div>
+<p><b>为什么？</b>如果一边有人在读，另一边有人在写，读者可能看到写了一半的状态；<code>Vec</code> 扩容会搬走底层内存，旧的引用就悬空了。这与多线程数据竞争（data race）的条件是同一个：多个别名 + 至少一个写 + 无同步。Rust 在编译期禁止“别名 + 可变”同时存在，一并消除这两类问题。</p>
+
+<h3>试一试：借用检查模拟器</h3>
+<p>下面模拟对变量 <code>v</code> 依次申请借用，观察何时冲突。（这是简化模型，只演示规则；真实编译器还会做非词法生命周期分析，借用在最后一次使用后就结束。）</p>
+<div class="p02-sim" id="p02-sim">
+<div class="p02-btns">
+<button class="btn" type="button" id="p02-r">申请 &amp;v（只读）</button>
+<button class="btn" type="button" id="p02-w">申请 &amp;mut v（可写）</button>
+<button class="btn" type="button" id="p02-x">释放全部借用</button>
+</div>
+<div class="p02-state" id="p02-state"></div>
+<div class="p02-msg" id="p02-msg">点击按钮开始。</div>
+</div>
+
+<h2>4. 常见报错与修法</h2>
+<h3>E0502：读借用还活着时去写</h3>
+<pre><code>fn main() {
+    let mut v = vec![1, 2, 3];
+    let first = &amp;v[0];       // 只读借用
+    v.push(4);               // error[E0502]: cannot borrow `v` as mutable
+                             //   because it is also borrowed as immutable
+    println!("{first}");     // 只读借用在这里还要用
+}</code></pre>
+<p>修法：让读借用在写之前结束，或者先复制出需要的值。</p>
+<pre><code>fn main() {
+    let mut v = vec![1, 2, 3];
+    let first = v[0];        // i32 是 Copy，拿到的是值而不是引用
+    v.push(4);
+    println!("{first}");
+}</code></pre>
+<h3>E0499：同时两个可写借用</h3>
+<pre><code>fn main() {
+    let mut s = String::from("a");
+    let r1 = &amp;mut s;
+    let r2 = &amp;mut s;         // error[E0499]: cannot borrow `s` as mutable more than once
+    r1.push('b');
+    r2.push('c');
+}</code></pre>
+<p>修法：让两次可写借用在时间上错开，即第一个用完再借第二个。</p>
+<pre><code>fn main() {
+    let mut s = String::from("a");
+    let r1 = &amp;mut s;
+    r1.push('b');            // r1 最后一次使用
+    let r2 = &amp;mut s;         // 此时 r1 已结束，可以再借
+    r2.push('c');
+    println!("{s}");         // abc
+}</code></pre>
+<h3>E0382：使用已 move 的值</h3>
+<p>见第 2 节。修法三选一：传引用 <code>&amp;s</code>、需要时 <code>.clone()</code>、或让函数把值返回来。</p>
+<div class="tip">读报错的顺序：先看第一行的错误码和一句话描述，再看 <code>^^^</code> 标出的位置，最后看 <code>help:</code> 的建议。运行 <code>rustc --explain E0502</code> 可以看到该错误码的详细说明。</div>
+
+<h2>5. 生命周期：引用之间的关系</h2>
+<p>生命周期（lifetime）是引用保持有效的范围。多数时候编译器会自动推断（省略规则）。当函数返回引用而编译器不知道它来自哪个参数时，需要你标注：</p>
+<pre><code>// 不标注会报 error[E0106]: missing lifetime specifier
+fn longest&lt;'a&gt;(x: &amp;'a str, y: &amp;'a str) -> &amp;'a str {
+    if x.len() > y.len() { x } else { y }
+}
+
+fn main() {
+    let a = String::from("rust");
+    let b = String::from("java");
+    let r = longest(&amp;a, &amp;b);
+    println!("{r}");
+}</code></pre>
+<p><code>'a</code> 的含义：返回的引用至多活到 <code>x</code> 和 <code>y</code> 中<b>较短</b>的那个为止。标注<b>不会改变任何引用实际活多久</b>，只是把“输出与输入的关系”告诉编译器，供它检查调用方。</p>
+<h3>悬垂引用被拒绝</h3>
+<pre><code>fn main() {
+    let r;
+    {
+        let x = 5;
+        r = &amp;x;               // error[E0597]: `x` does not live long enough
+    }                         // x 在此被释放
+    println!("{r}");          // r 会悬空，所以编译不通过
+}</code></pre>
+<h3>结构体里的引用</h3>
+<pre><code>struct Excerpt&lt;'a&gt; {
+    part: &amp;'a str,            // Excerpt 不能比它借用的字符串活得更久
+}
+
+fn main() {
+    let text = String::from("第一句。第二句。");
+    let first = text.split('。').next().unwrap();
+    let e = Excerpt { part: first };
+    println!("{}", e.part);
+}</code></pre>
+<div class="note">初学时遇到生命周期报错，优先考虑“返回拥有的值（<code>String</code>）而不是引用”，用一次 <code>clone</code> 换简单，等需要性能时再优化。</div>
+
+<h2>6. 为什么 Rust 不需要 GC</h2>
+<table>
+<tr><th></th><th>Java</th><th>Python (CPython)</th><th>Rust</th></tr>
+<tr><td>谁决定释放</td><td>GC 追踪可达性</td><td>引用计数，加循环垃圾回收</td><td>编译期：拥有者离开作用域</td></tr>
+<tr><td>别名与修改</td><td>自由别名，可随意修改</td><td>自由别名，可随意修改</td><td>别名与可变不能同时存在</td></tr>
+<tr><td>运行时开销</td><td>GC 线程与停顿，内存占用较大</td><td>每个对象带引用计数，增减有开销</td><td>无，释放点在编译期确定</td></tr>
+<tr><td>悬垂引用</td><td>不可能（GC 保活）</td><td>不可能（计数保活）</td><td>编译期拒绝</td></tr>
+<tr><td>代价</td><td>延迟抖动</td><td>速度、GIL</td><td>需要学习借用规则</td></tr>
+</table>
+<p>需要共享所有权时，Rust 也提供运行时选项：<code>Rc</code> / <code>Arc</code>（引用计数，第 06 页）。区别是你显式选择它，而不是默认付费。</p>
+
+<h2>7. 小测验</h2>
+<div class="quiz" data-answer="1"><b>Q1：<code>let a = String::from("x"); let b = a; println!("{a}");</code> 会怎样？</b>
+<button class="btn opt" type="button">A. 打印 x</button>
+<button class="btn opt" type="button">B. 编译失败：a 已被 move</button>
+<button class="btn opt" type="button">C. 运行时 panic</button>
+<div class="qe">解析：B 正确。String 不是 Copy，赋值把所有权交给 b。错误在编译期报出（E0382），不会等到运行时。</div></div>
+<div class="quiz" data-answer="2"><b>Q2：下面哪个组合在同一时刻是允许的？</b>
+<button class="btn opt" type="button">A. 一个 <code>&amp;mut T</code> 和一个 <code>&amp;T</code></button>
+<button class="btn opt" type="button">B. 两个 <code>&amp;mut T</code></button>
+<button class="btn opt" type="button">C. 三个 <code>&amp;T</code></button>
+<div class="qe">解析：C 正确。任意多个只读借用可以共存；可写借用必须独占。A、B 违反规则，分别触发 E0502、E0499。</div></div>
+<div class="quiz" data-answer="0"><b>Q3：<code>fn f&lt;'a&gt;(x: &amp;'a str, y: &amp;str) -&gt; &amp;'a str { x }</code> 中 <code>'a</code> 表达什么？</b>
+<button class="btn opt" type="button">A. 返回值的有效期与 x 绑定，与 y 无关</button>
+<button class="btn opt" type="button">B. 延长 x 指向的数据的存活时间</button>
+<button class="btn opt" type="button">C. 返回值和 x、y 活得一样久</button>
+<div class="qe">解析：A 正确。标注只描述关系，不改变数据实际存活时间（B 错）；y 没有标注 'a，所以不参与（C 错）。</div></div>
+
+<h2>8. 练习</h2>
+<details class="exercise"><summary>练习：修好下面的代码，使其编译通过且输出 [1, 2, 3, 4] 与 4</summary>
+<p>要求不使用 <code>clone</code>，只调整借用方式或顺序。</p>
+<pre><code>fn count(v: Vec&lt;i32&gt;) -> usize {
+    v.len()
+}
+
+fn main() {
+    let mut v = vec![1, 2, 3];
+    let r = &amp;v;
+    v.push(4);
+    println!("{:?}", r);
+    println!("{}", count(v));
+}</code></pre>
+<details><summary>参考答案</summary>
+<p>问题有两处：<code>r</code> 的只读借用和 <code>push</code> 冲突（E0502）；<code>count</code> 取走所有权后 <code>v</code> 不能再用，但这里是最后一次使用，本身没问题。把 <code>count</code> 改为借用更惯用。</p>
+<pre><code>fn count(v: &amp;[i32]) -> usize {
+    v.len()
+}
+
+fn main() {
+    let mut v = vec![1, 2, 3];
+    v.push(4);               // 先写
+    let r = &amp;v;              // 再借用读
+    println!("{:?}", r);     // [1, 2, 3, 4]
+    println!("{}", count(&amp;v)); // 4，只读借用可与 r 共存
+}</code></pre></details>
+</details>
+<details class="exercise"><summary>练习：给函数补全生命周期标注</summary>
+<p>写 <code>first_word</code>，返回字符串第一个以空格分隔的单词（没有空格则返回整串）。思考：这个签名需要显式写 <code>'a</code> 吗？</p>
+<details><summary>参考答案</summary>
+<pre><code>fn first_word(s: &amp;str) -> &amp;str {
+    s.split(' ').next().unwrap_or(s)
+}
+
+fn main() {
+    println!("{}", first_word("hello world")); // hello
+}</code></pre>
+<p>不需要。只有一个输入引用时，省略规则会把它的生命周期自动赋给输出。有多个输入引用且返回引用时（如 <code>longest</code>），才需要显式标注。</p></details>
+</details>
+
+<h2>9. 小结</h2>
+<ul>
+<li>一个值一个拥有者，赋值和传参默认 move；Copy 类型按位复制，其他用 <code>clone</code> 显式复制。</li>
+<li>借用规则：多读或一写，二选一；引用不得比数据活得久。它同时挡住悬垂引用和数据竞争。</li>
+<li>生命周期标注描述引用间的关系，不改变实际存活时间；这些检查全在编译期完成，所以不需要 GC。</li>
+</ul>
+<p><b>下一步：</b>下一页学习 struct、enum、trait 与 <code>Result</code> 错误处理，用类型系统表达业务。</p>
+</main>
+<script src="assets/common.js"></script>
+<script>
+(function () {
+  var readers = 0, writer = false;
+  var st = document.getElementById('p02-state'), msg = document.getElementById('p02-msg');
+  function render(text, bad) {
+    st.textContent = '活跃借用：&v × ' + readers + '，&mut v × ' + (writer ? 1 : 0);
+    msg.textContent = text;
+    msg.className = 'p02-msg' + (bad ? ' bad' : '');
+  }
+  document.getElementById('p02-r').addEventListener('click', function () {
+    if (writer) return render('拒绝（E0502）：已有 &mut v，不能再借出 &v。', true);
+    readers++; render('允许：多个只读借用可以共存。');
+  });
+  document.getElementById('p02-w').addEventListener('click', function () {
+    if (writer) return render('拒绝（E0499）：已有 &mut v，不能再借出第二个 &mut v。', true);
+    if (readers > 0) return render('拒绝（E0502）：还有 ' + readers + ' 个 &v 存活，不能借出 &mut v。', true);
+    writer = true; render('允许：当前没有其他借用，可独占借出 &mut v。');
+  });
+  document.getElementById('p02-x').addEventListener('click', function () {
+    readers = 0; writer = false; render('已释放所有借用，可以重新开始。');
+  });
+  render('点击按钮开始。');
+})();
+</script>
+</body></html>
