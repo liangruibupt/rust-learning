@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>07 工程化</title><link rel="stylesheet" href="assets/style.css">
+<style>
+.p07-split{display:grid;grid-template-columns:minmax(220px,300px) 1fr;gap:12px;margin:12px 0}
+@media (max-width:760px){.p07-split{grid-template-columns:1fr}}
+.p07-tree{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px}
+.p07-tree button{display:block;width:100%;text-align:left;background:none;border:0;color:var(--fg);padding:3px 8px;border-radius:6px;cursor:pointer;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px}
+.p07-tree button:hover{background:var(--panel2)}
+.p07-tree button.on{background:var(--acc);color:#fff}
+.p07-tree .d1{padding-left:22px}.p07-tree .d2{padding-left:38px}
+.p07-info{background:var(--panel2);border:1px solid var(--line);border-left:3px solid var(--acc);border-radius:8px;padding:10px 14px;font-size:14px}
+.p07-info code{font-size:13px}
+.p07-gates{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin:10px 0}
+.p07-gate{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.p07-gate label{display:block;font-size:13px;margin-top:6px;cursor:pointer}
+.p07-run{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:10px 0}
+.p07-st{padding:5px 12px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);font-size:13px}
+.p07-st.ok{border-color:var(--ok);color:var(--ok)}
+.p07-st.bad{border-color:var(--bad);color:var(--bad)}
+.p07-st.skip{opacity:.5}
+.p07-arrow{color:var(--mut)}
+.p07-res{font-size:14px;margin:6px 0}
+</style></head>
+<body><main>
+<span class="badge lv-adv">进阶班 · 07</span>
+<h1>工程化：workspace、测试、CI、基准测试、FFI 与发布</h1>
+<p class="lead">学完本页，你能把一个 Rust 项目组织成多 crate 的 workspace，配好测试与 CI 门禁，做可信的基准测试，并把它发布出去或与 C 交互。</p>
+
+<div class="card"><b>学习目标</b>
+<ul>
+<li>组织 cargo workspace、feature、模块与可见性</li>
+<li>写单元测试、集成测试、doctest</li>
+<li>在 CI 中使用 <code>cargo fmt --check</code> 与 <code>cargo clippy -D warnings</code></li>
+<li>用 criterion 做基准测试，避免常见测量错误</li>
+<li>通过 <code>extern "C"</code> 做 FFI，并了解发布到 crates.io 的流程</li>
+</ul>
+<p class="mut">前置知识：01–06，会用 cargo 新建与运行项目。预计用时：60 分钟</p></div>
+
+<h2>1. 项目结构：workspace、模块与 feature</h2>
+<p>cargo 的 <b>package</b>（包）含一个 <code>Cargo.toml</code>，产出一个或多个 <b>crate</b>（编译单元，库或可执行文件）。<b>workspace</b>（工作区）把多个 package 放在一起，共享同一个 <code>Cargo.lock</code> 和 <code>target/</code> 目录。点击左侧文件，查看一个典型布局里每个文件的职责：</p>
+<div class="p07-split">
+<div class="p07-tree" id="p07-tree">
+<button type="button" data-k="root" class="on">textkit/</button>
+<button type="button" data-k="wcargo" class="d1">Cargo.toml（workspace 根）</button>
+<button type="button" data-k="lock" class="d1">Cargo.lock</button>
+<button type="button" data-k="core" class="d1">crates/core/</button>
+<button type="button" data-k="ccargo" class="d2">Cargo.toml</button>
+<button type="button" data-k="lib" class="d2">src/lib.rs</button>
+<button type="button" data-k="mod" class="d2">src/stats.rs</button>
+<button type="button" data-k="tests" class="d2">tests/api.rs</button>
+<button type="button" data-k="benches" class="d2">benches/wc.rs</button>
+<button type="button" data-k="cli" class="d1">crates/cli/</button>
+<button type="button" data-k="main" class="d2">src/main.rs</button>
+<button type="button" data-k="ci" class="d1">.github/workflows/ci.yml</button>
+</div>
+<div class="p07-info" id="p07-info"></div>
+</div>
+<p>workspace 根的 <code>Cargo.toml</code>：把版本、edition、公共依赖集中声明，成员用 <code>.workspace = true</code> 引用，避免各 crate 版本漂移：</p>
+<pre><code># textkit/Cargo.toml
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+textkit-core = { path = "crates/core" }</code></pre>
+<pre><code># crates/core/Cargo.toml
+[package]
+name = "textkit-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json = { version = "1", optional = true }   # 可选依赖
+
+[features]
+default = []
+json = ["dep:serde_json"]                         # 启用 feature 才编译 serde_json</code></pre>
+<pre><code>// crates/core/src/lib.rs
+pub mod stats;              // 声明子模块，对应 src/stats.rs
+
+pub use stats::word_count;  // 在 crate 根重导出，使用者写 textkit_core::word_count
+
+// 只有启用 json feature 时，这个函数才存在
+#[cfg(feature = "json")]
+pub fn to_json(n: usize) -&gt; String {
+    serde_json::json!({ "words": n }).to_string()
+}</code></pre>
+<table>
+<tr><th>可见性</th><th>含义</th></tr>
+<tr><td>（默认，无关键字）</td><td>私有：仅当前模块及其子模块可见</td></tr>
+<tr><td><code>pub</code></td><td>对外公开：属于 crate 的公共 API，改动要遵守 semver</td></tr>
+<tr><td><code>pub(crate)</code></td><td>仅本 crate 内可见：内部共享的首选</td></tr>
+<tr><td><code>pub(super)</code></td><td>仅父模块可见</td></tr></table>
+<div class="tip">默认私有、需要才 <code>pub</code>，比 Java 的“包级可见”更严格：公共 API 越小，后续越容易改。feature 应当只“增加”功能（可叠加），不要用互斥的 feature，否则依赖图里两个库各开一个就会冲突。</div>
+<table>
+<tr><th>你熟悉的</th><th>Rust 里的对应物</th></tr>
+<tr><td>Maven 多模块 / Gradle 多项目</td><td>cargo workspace</td></tr>
+<tr><td>Maven <code>pom.xml</code> / Python <code>pyproject.toml</code></td><td><code>Cargo.toml</code></td></tr>
+<tr><td><code>requirements.txt</code> 锁定 / <code>poetry.lock</code></td><td><code>Cargo.lock</code>（应用必须提交；库可选）</td></tr>
+<tr><td>Maven profile / Python extras（<code>pkg[extra]</code>）</td><td>cargo feature</td></tr>
+<tr><td>Maven Central / PyPI</td><td>crates.io（文档在 docs.rs）</td></tr></table>
+
+<h2>2. 测试：单元、集成与 doctest</h2>
+<p>cargo 内置测试框架，<code>cargo test</code> 一次跑完三类测试：</p>
+<table>
+<tr><th>类型</th><th>位置</th><th>特点</th></tr>
+<tr><td>单元测试</td><td>与代码同文件，<code>#[cfg(test)] mod tests</code></td><td>能访问私有函数，随源码走</td></tr>
+<tr><td>集成测试</td><td><code>tests/*.rs</code></td><td>每个文件是独立 crate，只能用公共 API，模拟真实使用者</td></tr>
+<tr><td>doctest</td><td>文档注释 <code>///</code> 里的代码块</td><td>文档里的示例会被编译并运行，保证文档不过期</td></tr></table>
+<div class="codetabs">
+  <div class="tabbar">
+    <button class="btn" data-lang="java" type="button">Java</button>
+    <button class="btn" data-lang="python" type="button">Python</button>
+    <button class="btn" data-lang="rust" type="button">Rust</button>
+  </div>
+  <div class="tabpane" data-lang="java"><pre><code>// JUnit 5：测试放在 src/test/java，与源码分离
+import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.api.Test;
+
+class StatsTest {
+    @Test void emptyIsZero() { assertEquals(0, Stats.wordCount("")); }
+    @Test void countsWords() { assertEquals(2, Stats.wordCount("hello  world")); }
+}</code></pre></div>
+  <div class="tabpane" data-lang="python"><pre><code># pytest：tests/test_stats.py
+import pytest
+from textkit import word_count
+
+def test_empty():
+    assert word_count("") == 0
+
+@pytest.mark.parametrize("s,n", [("hello  world", 2), ("a b c", 3)])
+def test_counts(s, n):
+    assert word_count(s) == n
+
+# 文档示例可用 doctest：python -m doctest 或 pytest --doctest-modules</code></pre></div>
+  <div class="tabpane" data-lang="rust"><pre><code>// crates/core/src/stats.rs
+/// 统计单词数（按空白分隔）。
+///
+/// ```
+/// use textkit_core::word_count;
+/// assert_eq!(word_count("hello  world"), 2);
+/// ```
+pub fn word_count(s: &amp;str) -&gt; usize {
+    s.split_whitespace().count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*; // 单元测试可以访问私有项
+
+    #[test]
+    fn empty_is_zero() {
+        assert_eq!(word_count(""), 0);
+    }
+
+    #[test]
+    fn counts_unicode_whitespace() {
+        assert_eq!(word_count("你好\u{3000}世界"), 2); // 全角空格也算空白
+    }
+}</code></pre></div>
+  <div class="cap">Rust 的 doctest 与单元测试不需要额外框架。集成测试放在 <code>tests/</code>，只能调用公共 API，见下。</div>
+</div>
+<pre><code>// crates/core/tests/api.rs（独立 crate，只看得到 pub 的内容）
+use textkit_core::word_count;
+
+#[test]
+fn works_through_public_api() {
+    assert_eq!(word_count("a b c"), 3);
+}
+
+// 测试也可以返回 Result，用 ? 简化错误处理
+#[test]
+fn parse_number() -&gt; Result&lt;(), std::num::ParseIntError&gt; {
+    let n: i32 = "42".parse()?;
+    assert_eq!(n, 42);
+    Ok(())
+}
+
+#[test]
+#[should_panic(expected = "index out of bounds")]
+fn out_of_range_panics() {
+    let v = vec![1, 2, 3];
+    let i = v.len() + 1;
+    let _ = v[i];
+}</code></pre>
+<pre><code># 常用命令
+cargo test                       # 当前 package 的单元 + 集成 + doctest
+cargo test --workspace           # 整个 workspace
+cargo test word_count            # 按名字过滤
+cargo test -- --nocapture        # 显示 println! 输出
+cargo test --doc                 # 只跑 doctest
+cargo test --features json       # 带 feature 测试</code></pre>
+<div class="note">常见坑：集成测试不能访问 <code>pub(crate)</code> 项；在 <code>src/main.rs</code> 里写的函数无法被 <code>tests/</code> 引用。常见做法是把逻辑放进 <code>lib.rs</code>，<code>main.rs</code> 只做参数解析与调用。feature 门控的代码也要在 CI 里分别测（默认、<code>--all-features</code>、<code>--no-default-features</code>）。</div>
+
+<h2>3. 代码质量门禁：rustfmt 与 clippy</h2>
+<ul>
+<li><code>cargo fmt</code>：官方格式化工具，团队内不再争论风格。CI 用 <code>cargo fmt --all --check</code>，有差异就失败。可用 <code>rustfmt.toml</code> 做少量配置。</li>
+<li><code>cargo clippy</code>：官方 linter，有几百条检查（多余 clone、可简化的写法、常见逻辑错误等）。CI 用 <code>cargo clippy --workspace --all-targets -- -D warnings</code>，把所有警告当错误。</li>
+</ul>
+<p>对应 Java 的 Checkstyle / SpotBugs / google-java-format，Python 的 black / ruff / flake8。一个最小的 GitHub Actions 工作流（示例）：</p>
+<pre><code># .github/workflows/ci.yml
+name: ci
+on: [push, pull_request]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - run: cargo test --workspace --all-features</code></pre>
+<div class="tip">用 <code>rust-toolchain.toml</code> 在仓库里固定工具链版本，本地与 CI 一致；如果用 <code>stable</code> 浮动版本，新版 clippy 可能引入新的警告让 CI 突然变红，要有人定期处理。个别确实需要放行的警告，用 <code>#[allow(clippy::xxx)]</code> 并写明理由，不要全局关闭。</div>
+
+<h3>交互：CI 门禁模拟器</h3>
+<p>切换下面各项的状态，点击“运行 CI”，看流水线在哪一步停下。门禁按顺序执行，前一步失败后面不再运行（与上面的工作流一致）。</p>
+<div class="p07-gates">
+<div class="p07-gate"><b>cargo fmt --check</b>
+<label><input type="radio" name="p07-fmt" value="ok" checked> 代码已格式化</label>
+<label><input type="radio" name="p07-fmt" value="bad"> 有未格式化的改动</label></div>
+<div class="p07-gate"><b>clippy -D warnings</b>
+<label><input type="radio" name="p07-cl" value="ok" checked> 无警告</label>
+<label><input type="radio" name="p07-cl" value="bad"> 有一个警告（如多余的 <code>.clone()</code>）</label></div>
+<div class="p07-gate"><b>cargo test</b>
+<label><input type="radio" name="p07-ts" value="ok" checked> 全部通过</label>
+<label><input type="radio" name="p07-ts" value="bad"> 一个测试失败</label>
+<label><input type="radio" name="p07-ts" value="doc"> 只有 doctest 失败（文档示例过期）</label></div>
+</div>
+<div class="p07-run"><button class="btn" type="button" id="p07-go">▶ 运行 CI</button><span id="p07-pipe"></span></div>
+<div class="p07-res" id="p07-res">选择状态后点击运行。</div>
+
+<h2>4. 基准测试：criterion</h2>
+<p>标准库自带的 <code>#[bench]</code> 在 stable 上不可用，社区通用方案是 <code>criterion</code>：自动预热、多次采样、做统计分析，并与上一次运行比较、给出“是否有显著变化”。对应 Java 的 JMH、Python 的 <code>pytest-benchmark</code> / <code>timeit</code>。</p>
+<pre><code># crates/core/Cargo.toml 追加
+[dev-dependencies]
+criterion = "0.5"
+
+[[bench]]
+name = "wc"
+harness = false       # 关闭默认测试框架，使用 criterion 的 main</code></pre>
+<pre><code>// crates/core/benches/wc.rs
+use criterion::{criterion_group, criterion_main, Criterion};
+use std::hint::black_box;
+use textkit_core::word_count;
+
+fn bench_word_count(c: &amp;mut Criterion) {
+    let text = "hello world ".repeat(1000); // 输入在测量循环外准备好
+    c.bench_function("word_count_12kb", |b| {
+        // black_box 阻止编译器把整个计算当成常量优化掉
+        b.iter(|| word_count(black_box(&amp;text)))
+    });
+}
+
+criterion_group!(benches, bench_word_count);
+criterion_main!(benches);</code></pre>
+<pre><code>cargo bench                                  # 默认使用 release（优化）配置
+cargo bench -- --save-baseline before        # 保存基线
+# 修改代码后
+cargo bench -- --baseline before             # 与基线对比</code></pre>
+<h3>常见测量错误</h3>
+<table>
+<tr><th>错误</th><th>后果</th><th>做法</th></tr>
+<tr><td>用 debug 构建测</td><td>慢一到两个数量级，结论无意义</td><td><code>cargo bench</code> / <code>--release</code></td></tr>
+<tr><td>结果没被使用，没有 <code>black_box</code></td><td>编译器删掉计算，测出“0 纳秒”</td><td>输入输出都过 <code>black_box</code></td></tr>
+<tr><td>把输入准备放进测量循环</td><td>测的是数据构造而不是被测函数</td><td>用 <code>iter_batched</code> 或在循环外准备</td></tr>
+<tr><td>只测一种输入规模</td><td>看不出复杂度、缓存影响</td><td>用多种规模，<code>bench_with_input</code></td></tr>
+<tr><td>笔记本、后台任务、节能模式</td><td>噪声大，对比不可靠</td><td>固定机器与条件，多次运行，关注置信区间</td></tr>
+<tr><td>只看平均值</td><td>漏掉长尾</td><td>同时看分位数与离散度（criterion 报告里有）</td></tr></table>
+<div class="note">微基准只能说明“这个函数在这种输入下的耗时”，不能直接推出端到端收益。对比 Python/Java 时，必须使用相同输入、相同算法、各自的合格基准工具（JMH、<code>pytest-benchmark</code>），并写明机器与版本。没有这些条件的数字，只能写“经验值，仅供参考”。</div>
+
+<h2>5. FFI：extern "C"</h2>
+<p>FFI（Foreign Function Interface，外部函数接口）让 Rust 与遵循 C 调用约定的代码互通。这也是 Python（<code>ctypes</code>、<code>cffi</code>、PyO3）和 Java（JNI、JDK 22 的 Foreign Function &amp; Memory API）调用 Rust 的基础。</p>
+<h3>方向一：Rust 调用 C</h3>
+<pre><code>use std::ffi::CString;
+use std::os::raw::{c_char, c_int};
+
+// 声明 C 标准库里的函数（链接 libc，无需额外配置）
+extern "C" {
+    fn abs(x: c_int) -&gt; c_int;
+    fn strlen(s: *const c_char) -&gt; usize;
+}
+
+fn main() {
+    // 调用外部函数是 unsafe：编译器无法验证对面的实现
+    let a = unsafe { abs(-5) };
+    // CString 保证以 \0 结尾且中间没有 \0
+    let s = CString::new("hello").expect("字符串不能含 NUL 字节");
+    let n = unsafe { strlen(s.as_ptr()) };
+    println!("{a} {n}"); // 5 5
+}</code></pre>
+<div class="note">Rust 2024 edition 起 <code>extern "C"</code> 块要写成 <code>unsafe extern "C"</code>，<code>#[no_mangle]</code> 要写成 <code>#[unsafe(no_mangle)]</code>。本课程统一使用 edition 2021 的写法。</div>
+<h3>方向二：把 Rust 暴露给别人调用</h3>
+<pre><code># Cargo.toml
+[lib]
+crate-type = ["cdylib"]     # 生成动态库：Linux .so / macOS .dylib / Windows .dll</code></pre>
+<pre><code>// src/lib.rs
+#[no_mangle]                          // 不要改名，保证符号名就是 add_i32
+pub extern "C" fn add_i32(a: i32, b: i32) -&gt; i32 {
+    a.wrapping_add(b)                 // 不要 panic 穿过 FFI 边界，这里用 wrapping
+}</code></pre>
+<div class="codetabs">
+  <div class="tabbar">
+    <button class="btn" data-lang="java" type="button">Java</button>
+    <button class="btn" data-lang="python" type="button">Python</button>
+    <button class="btn" data-lang="rust" type="button">Rust</button>
+  </div>
+  <div class="tabpane" data-lang="java"><pre><code>// JDK 22+（Foreign Function &amp; Memory API 正式版），调用 C 的 strlen
+import java.lang.foreign.*;
+import java.lang.invoke.MethodHandle;
+
+public class Main {
+    public static void main(String[] args) throws Throwable {
+        Linker linker = Linker.nativeLinker();
+        MethodHandle strlen = linker.downcallHandle(
+            linker.defaultLookup().find("strlen").orElseThrow(),
+            FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.ADDRESS));
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment s = arena.allocateFrom("hello");
+            long n = (long) strlen.invokeExact(s);
+            System.out.println(n); // 5
+        }
+    }
+}</code></pre></div>
+  <div class="tabpane" data-lang="python"><pre><code>import ctypes
+
+libc = ctypes.CDLL(None)                 # Linux / macOS：当前进程已加载的 libc
+libc.strlen.argtypes = [ctypes.c_char_p]
+libc.strlen.restype = ctypes.c_size_t    # 不声明类型，默认按 int 处理，容易出错
+print(libc.strlen(b"hello"))             # 5
+
+# 调用上面 Rust 编译出的库（路径按平台调整）
+# lib = ctypes.CDLL("./target/release/libmylib.so")
+# lib.add_i32.argtypes = [ctypes.c_int32, ctypes.c_int32]
+# lib.add_i32.restype = ctypes.c_int32
+# print(lib.add_i32(2, 3))</code></pre></div>
+  <div class="tabpane" data-lang="rust"><pre><code>use std::ffi::CString;
+use std::os::raw::c_char;
+
+extern "C" {
+    fn strlen(s: *const c_char) -&gt; usize;
+}
+
+fn main() {
+    let s = CString::new("hello").unwrap();
+    println!("{}", unsafe { strlen(s.as_ptr()) }); // 5
+}</code></pre></div>
+  <div class="cap">三种语言调用同一个 C 函数 <code>strlen</code>。FFI 边界上只有 C 能表示的类型：整数、浮点、指针、<code>#[repr(C)]</code> 结构体。<code>String</code>、<code>Vec</code>、<code>Result</code> 不能直接穿过边界。</div>
+</div>
+<ul>
+<li>不要让 panic 展开（unwind）穿过 FFI：在边界处用 <code>std::panic::catch_unwind</code> 或者让接口不会 panic。（extern "C" 函数 panic 时，较新的编译器会直接中止进程。）</li>
+<li>谁分配谁释放：Rust 分配的内存必须由 Rust 提供的函数释放，不能交给 C 的 <code>free</code>。</li>
+<li>需要生成 C 头文件时用 <code>cbindgen</code>，需要从 C 头文件生成 Rust 声明时用 <code>bindgen</code>；Python 绑定优先考虑 PyO3（见 09），它帮你处理了类型转换和引用计数。</li>
+</ul>
+
+<h2>6. 发布到 crates.io</h2>
+<p>发布前，在 <code>Cargo.toml</code> 补齐元数据，crates.io 要求至少有 <code>description</code> 与 <code>license</code>（或 <code>license-file</code>）：</p>
+<pre><code>[package]
+name = "textkit-core"        # crates.io 上全局唯一，先到网站上搜索确认
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.70"        # 最低支持的 Rust 版本（MSRV）
+description = "Small text statistics helpers"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/your-name/textkit"   # 示例地址，换成你自己的
+readme = "README.md"
+keywords = ["text", "statistics"]
+categories = ["text-processing"]</code></pre>
+<pre><code>cargo package --list          # 看哪些文件会被打进发布包
+cargo publish --dry-run       # 演练：打包并编译验证，不真正上传
+cargo login                   # 粘贴在 crates.io 账号设置里创建的 API token
+cargo publish                 # 正式发布，版本号一经发布不可覆盖
+cargo yank --version 0.1.0    # 发现严重问题：撤回（已有 lock 的用户仍能下载，新解析不再选中）</code></pre>
+<div class="note">版本不可变、不可删除：发布前务必 <code>--dry-run</code>。遵守 semver（语义化版本）：<code>0.x</code> 阶段次版本号变化可以带破坏性变更；<code>1.0</code> 之后，破坏性变更必须升主版本。可以用 <code>cargo-semver-checks</code> 自动检查公共 API 是否破坏兼容。API token 属于机密，放在 CI 的 secret 里，不要写进仓库。workspace 中依赖本地 crate 时，要同时写 <code>path</code> 与 <code>version</code>，并按依赖顺序先发布被依赖的 crate。</div>
+<p>公司内部的私有制品库也可以通过 cargo 的 registry 配置使用，流程与 Maven 私服类似；不想公开时，在 <code>Cargo.toml</code> 里写 <code>publish = false</code> 可防止误发布。</p>
+
+<h2>7. 小测验</h2>
+<div class="quiz" data-answer="2"><b>你想让 <code>tests/api.rs</code> 调用一个只在 crate 内部共享的辅助函数，它应该怎么声明？</b>
+<button class="btn opt" type="button">A. <code>pub(crate) fn helper()</code>，集成测试可以访问</button>
+<button class="btn opt" type="button">B. 不加 <code>pub</code>，集成测试与源码同模块所以可访问</button>
+<button class="btn opt" type="button">C. 改成 <code>pub</code>，或者把这条测试写成同文件的单元测试</button>
+<button class="btn opt" type="button">D. 加 <code>#[cfg(test)]</code> 就行</button>
+<div class="qe">解析：C。<code>tests/</code> 下每个文件是一个独立 crate，只能看到被依赖 crate 的公共 API，<code>pub(crate)</code> 与私有项都不可见。要么公开它，要么把测试写在 <code>#[cfg(test)] mod tests</code> 里（可以访问私有项）。</div></div>
+
+<div class="quiz" data-answer="1"><b>基准测试里 <code>b.iter(|| word_count(&amp;text))</code> 报告“约 0 ns”，最可能的原因是？</b>
+<button class="btn opt" type="button">A. 函数真的这么快</button>
+<button class="btn opt" type="button">B. 编译器发现结果没被使用或输入是常量，把计算优化掉了，应使用 <code>black_box</code></button>
+<button class="btn opt" type="button">C. criterion 只能测试 debug 构建</button>
+<button class="btn opt" type="button">D. 需要加 <code>#[inline(never)]</code> 才能测量</button>
+<div class="qe">解析：B。对输入和输出使用 <code>std::hint::black_box</code> 可阻止常量折叠与死代码消除。C 错：<code>cargo bench</code> 默认使用优化配置，且应该如此。D 在特定场景能辅助，但不是根本原因。</div></div>
+
+<div class="quiz" data-answer="3"><b>CI 中哪条命令能让“任何 clippy 警告都使构建失败”？</b>
+<button class="btn opt" type="button">A. <code>cargo clippy</code></button>
+<button class="btn opt" type="button">B. <code>cargo fmt --check</code></button>
+<button class="btn opt" type="button">C. <code>cargo build --warnings-as-errors</code></button>
+<button class="btn opt" type="button">D. <code>cargo clippy --workspace --all-targets -- -D warnings</code></button>
+<div class="qe">解析：D。<code>--</code> 之后的参数传给 clippy-driver，<code>-D warnings</code> 把警告升级为错误。A 只打印警告，退出码仍是 0；B 检查格式；C 不是 cargo 的有效选项。</div></div>
+
+<h2>8. 练习</h2>
+<details class="exercise"><summary>练习 1：建一个两个成员的 workspace</summary>
+<p>创建 workspace，包含库 <code>textkit-core</code> 与可执行程序 <code>textkit-cli</code>。库提供 <code>word_count</code>（含 doctest 和单元测试），CLI 读取标准输入并打印单词数。验收：<code>cargo test --workspace</code>、<code>cargo fmt --all --check</code>、<code>cargo clippy --workspace --all-targets -- -D warnings</code> 全部通过，<code>echo "a b c" | cargo run -p textkit-cli</code> 输出 3。</p>
+<details><summary>参考答案</summary>
+<pre><code># 命令
+mkdir textkit &amp;&amp; cd textkit
+mkdir crates
+cargo new --lib crates/core --name textkit-core
+cargo new crates/cli --name textkit-cli
+
+# 根 Cargo.toml
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/cli"]
+
+# crates/cli/Cargo.toml 的依赖部分
+[dependencies]
+textkit-core = { path = "../core" }</code></pre>
+<pre><code>// crates/cli/src/main.rs
+use std::io::Read;
+
+fn main() {
+    let mut input = String::new();
+    std::io::stdin()
+        .read_to_string(&amp;mut input)
+        .expect("读取标准输入失败");
+    println!("{}", textkit_core::word_count(&amp;input));
+}</code></pre>
+<pre><code>// crates/core/src/lib.rs
+/// 统计单词数（按空白分隔）。
+///
+/// ```
+/// assert_eq!(textkit_core::word_count("a b  c"), 3);
+/// ```
+pub fn word_count(s: &amp;str) -&gt; usize {
+    s.split_whitespace().count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty() {
+        assert_eq!(word_count(""), 0);
+    }
+}</code></pre></details>
+</details>
+
+<details class="exercise"><summary>练习 2：为 word_count 写 criterion 基准并比较两种实现</summary>
+<p>再写一个 <code>word_count_chars</code>：手动遍历字符、统计“从空白到非空白”的切换次数。用 <code>criterion</code> 在 1KB、100KB 两种输入下比较两者，并先用测试断言两个实现结果一致。写下你的测量条件（机器、Rust 版本、是否 release）。</p>
+<details><summary>参考答案</summary>
+<pre><code>// lib.rs 增加
+pub fn word_count_chars(s: &amp;str) -&gt; usize {
+    let mut in_word = false;
+    let mut n = 0;
+    for c in s.chars() {
+        if c.is_whitespace() {
+            in_word = false;
+        } else if !in_word {
+            in_word = true;
+            n += 1;
+        }
+    }
+    n
+}
+
+#[cfg(test)]
+mod equivalence {
+    use super::*;
+
+    #[test]
+    fn same_result() {
+        for s in ["", "a", " a  b ", "你好\u{3000}世界", "x\ty\nz"] {
+            assert_eq!(word_count(s), word_count_chars(s), "输入 {s:?}");
+        }
+    }
+}</code></pre>
+<pre><code>// benches/wc.rs
+use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
+use std::hint::black_box;
+use textkit_core::{word_count, word_count_chars};
+
+fn bench(c: &amp;mut Criterion) {
+    let mut g = c.benchmark_group("word_count");
+    for size in [1_000usize, 100_000] {
+        let text = "hello world ".repeat(size / 12);
+        g.bench_with_input(BenchmarkId::new("split_whitespace", size), &amp;text, |b, t| {
+            b.iter(|| word_count(black_box(t)))
+        });
+        g.bench_with_input(BenchmarkId::new("chars_loop", size), &amp;text, |b, t| {
+            b.iter(|| word_count_chars(black_box(t)))
+        });
+    }
+    g.finish();
+}
+
+criterion_group!(benches, bench);
+criterion_main!(benches);</code></pre></details>
+</details>
+
+<h2>9. 小结</h2>
+<ul>
+<li>用 workspace 管多个 crate，版本与依赖集中声明；默认私有，<code>pub(crate)</code> 做内部共享，feature 只做加法。</li>
+<li>单元测试跟源码走，集成测试走公共 API，doctest 保证文档示例可用；CI 固定流程：<code>fmt --check</code> → <code>clippy -D warnings</code> → <code>test</code>。</li>
+<li>基准测试用 criterion 并用 <code>black_box</code>，写明条件；FFI 边界只传 C 兼容类型，发布前先 <code>--dry-run</code>，版本一旦发布不可撤销（只能 yank）。</li>
+</ul>
+<p>下一步：进入落地班，从 <a href="08-practice-migration-strategy.html">08 迁移策略</a>开始，判断哪些 Python 代码值得迁到 Rust。</p>
+</main>
+<script src="assets/common.js"></script>
+<script>
+(function(){
+  function el(id){return document.getElementById(id);}
+  // ---- 文件树 ----
+  var INFO={
+    root:'<b>textkit/</b>：workspace 根目录。只放工作区级别的文件，业务代码在 <code>crates/</code> 下。',
+    wcargo:'<b>Cargo.toml</b>：含 <code>[workspace]</code> 而没有 <code>[package]</code>（虚拟清单）。声明成员、共享的 <code>version</code>/<code>edition</code> 和 <code>[workspace.dependencies]</code>。',
+    lock:'<b>Cargo.lock</b>：锁定整个 workspace 的依赖精确版本。应用和 CLI 应提交到版本库；纯库可选。由 cargo 自动维护，不要手改。',
+    core:'<b>crates/core/</b>：库 crate，放业务逻辑与公共 API。逻辑尽量放库里，方便测试与复用。',
+    ccargo:'<b>crates/core/Cargo.toml</b>：用 <code>version.workspace = true</code> 继承根配置；在 <code>[features]</code> 声明可选功能，<code>[dev-dependencies]</code> 放测试/基准专用依赖（如 criterion）。',
+    lib:'<b>src/lib.rs</b>：库的根模块。<code>pub mod</code> 声明子模块，<code>pub use</code> 重导出，决定了对外 API 的形状。',
+    mod:'<b>src/stats.rs</b>：子模块文件，由 <code>lib.rs</code> 里的 <code>pub mod stats;</code> 引入。单元测试（<code>#[cfg(test)] mod tests</code>）写在同一文件末尾。',
+    tests:'<b>tests/api.rs</b>：集成测试，每个文件编译成独立 crate，只能使用 <code>pub</code> API。',
+    benches:'<b>benches/wc.rs</b>：criterion 基准，需要在 Cargo.toml 里写 <code>[[bench]] harness = false</code>，用 <code>cargo bench</code> 运行。',
+    cli:'<b>crates/cli/</b>：可执行 crate，依赖 <code>textkit-core</code>（<code>path</code> 依赖）。',
+    main:'<b>src/main.rs</b>：程序入口，只做参数解析、I/O 与调用库，保持很薄。',
+    ci:'<b>.github/workflows/ci.yml</b>：CI 流水线：fmt 检查 → clippy → test。'
+  };
+  var tree=el('p07-tree');
+  function sel(k){
+    tree.querySelectorAll('button').forEach(function(b){b.classList.toggle('on',b.dataset.k===k);});
+    el('p07-info').innerHTML=INFO[k];
+  }
+  tree.querySelectorAll('button').forEach(function(b){b.addEventListener('click',function(){sel(b.dataset.k);});});
+  sel('root');
+  // ---- CI 模拟 ----
+  function val(n){return document.querySelector('input[name="'+n+'"]:checked').value;}
+  el('p07-go').addEventListener('click',function(){
+    var steps=[
+      {n:'cargo fmt --check',bad:val('p07-fmt')==='bad',msg:'格式化检查失败：运行 cargo fmt --all 后重新提交。'},
+      {n:'clippy -D warnings',bad:val('p07-cl')==='bad',msg:'clippy 警告被当作错误：按提示修改，或在确有理由时用 #[allow(...)] 并注明原因。'},
+      {n:'单元/集成测试',bad:val('p07-ts')==='bad',msg:'有测试失败：先看失败用例的 assert 信息，修复后重跑。'},
+      {n:'doctest',bad:val('p07-ts')==='doc',msg:'doctest 失败：文档里的示例与代码不一致，更新注释里的代码块。'}
+    ];
+    var h='',failed=null;
+    steps.forEach(function(s,i){
+      var cls='p07-st';
+      if(failed)cls+=' skip';
+      else if(s.bad){cls+=' bad';failed=s;}
+      else cls+=' ok';
+      h+=(i?'<span class="p07-arrow">→</span>':'')+'<span class="'+cls+'">'+(failed===s?'✗ ':(cls.indexOf('skip')>=0?'· ':'✓ '))+s.n+'</span>';
+    });
+    el('p07-pipe').innerHTML=h;
+    el('p07-res').textContent=failed?('流水线在“'+failed.n+'”失败。'+failed.msg):'全部通过，可以合并。';
+  });
+})();
+</script>
+</body></html>

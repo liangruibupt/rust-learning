@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>06 trait、智能指针与宏</title><link rel="stylesheet" href="assets/style.css">
+<style>
+.p06-svgwrap{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px;margin:12px 0;overflow-x:auto}
+.p06-svgwrap svg{width:100%;min-width:640px;height:auto;display:block}
+.p06-svgwrap .bx{fill:var(--panel2);stroke:var(--line);stroke-width:1.5}
+.p06-svgwrap .cell{fill:var(--panel2);stroke:var(--mut);stroke-width:1}
+.p06-svgwrap .cell.hl{fill:color-mix(in srgb,var(--acc) 30%,var(--panel2));stroke:var(--acc);stroke-width:2}
+.p06-svgwrap text{fill:var(--fg);font-size:13px;font-family:ui-monospace,Menlo,Consolas,monospace}
+.p06-svgwrap text.t{fill:var(--mut);font-size:12px;font-family:inherit}
+.p06-svgwrap .ar{stroke:var(--mut);stroke-width:1.5;fill:none;marker-end:url(#p06-ah)}
+.p06-svgwrap .ar.hl{stroke:var(--acc);stroke-width:2.5}
+.p06-steps{margin:8px 0;padding-left:20px;font-size:14px}
+.p06-steps li{padding:2px 6px;border-radius:6px;margin:2px 0}
+.p06-steps li.on{background:color-mix(in srgb,var(--acc) 22%,transparent)}
+.p06-pick{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;margin:10px 0}
+.p06-pick .btn{text-align:left;margin:0}
+.p06-out{background:var(--panel2);border:1px solid var(--line);border-left:3px solid var(--acc);border-radius:8px;padding:10px 14px;font-size:14px;margin:8px 0}
+.p06-pipe{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:10px 0;font-size:13px}
+.p06-pipe .it{padding:3px 10px;border-radius:99px;border:1px solid var(--line);background:var(--panel2);font-family:ui-monospace,Menlo,monospace}
+.p06-pipe .it.drop{opacity:.35;text-decoration:line-through}
+.p06-pipe .it.keep{border-color:var(--ok)}
+.p06-pipe .it.cur{outline:2px solid var(--acc)}
+</style></head>
+<body><main>
+<span class="badge lv-adv">进阶班 · 06</span>
+<h1>trait 对象、智能指针、迭代器、宏与 unsafe</h1>
+<p class="lead">学完本页，你能在泛型与 <code>dyn Trait</code> 之间做取舍，选对智能指针，写出迭代器管道，并知道宏与 <code>unsafe</code> 的边界在哪。</p>
+
+<div class="card"><b>学习目标</b>
+<ul>
+<li>区分静态分发（泛型）与动态分发（<code>dyn Trait</code>），知道对象安全（dyn 兼容）</li>
+<li>使用 <code>Box</code>、<code>Rc</code>、<code>Arc</code>、<code>RefCell</code>，说清各自的使用场景</li>
+<li>用迭代器适配器写出零成本的数据管道，对照 Java Stream、Python 生成器</li>
+<li>写简单的 <code>macro_rules!</code>，认识 derive 与过程宏</li>
+<li>说明 <code>unsafe</code> 的边界与“安全抽象封装”的原则</li>
+</ul>
+<p class="mut">前置知识：02 所有权、03 trait 与泛型基础、05 中的 <code>Arc</code>/<code>Mutex</code>。预计用时：60 分钟</p></div>
+
+<h2>1. 静态分发 vs 动态分发</h2>
+<p>同样是“调用某个 trait 的方法”，Rust 有两种实现方式：</p>
+<table>
+<tr><th></th><th>静态分发：<code>fn f&lt;T: Shape&gt;(x: &amp;T)</code></th><th>动态分发：<code>fn f(x: &amp;dyn Shape)</code></th></tr>
+<tr><td>机制</td><td>单态化（monomorphization）：编译器为每个具体类型生成一份代码</td><td>胖指针（数据指针 + 虚表指针），运行时查虚表（vtable）</td></tr>
+<tr><td>调用开销</td><td>可内联，没有间接调用</td><td>一次间接调用，通常阻碍内联</td></tr>
+<tr><td>代码体积</td><td>类型越多越大</td><td>只有一份</td></tr>
+<tr><td>集合里混放不同类型</td><td>不行，一个 <code>Vec&lt;T&gt;</code> 只有一种 T</td><td>可以：<code>Vec&lt;Box&lt;dyn Shape&gt;&gt;</code></td></tr>
+<tr><td>类比</td><td>C++ 模板；Java 泛型（但 Java 是类型擦除）</td><td>Java 接口调用、Python 鸭子类型</td></tr></table>
+<div class="codetabs">
+  <div class="tabbar">
+    <button class="btn" data-lang="java" type="button">Java</button>
+    <button class="btn" data-lang="python" type="button">Python</button>
+    <button class="btn" data-lang="rust" type="button">Rust</button>
+  </div>
+  <div class="tabpane" data-lang="java"><pre><code>import java.util.List;
+
+interface Shape { double area(); String name(); }
+record Circle(double r) implements Shape {
+    public double area() { return Math.PI * r * r; }
+    public String name() { return "circle"; }
+}
+record Rect(double w, double h) implements Shape {
+    public double area() { return w * h; }
+    public String name() { return "rect"; }
+}
+
+public class Main {
+    public static void main(String[] args) {
+        // 接口引用天然是“动态分发”：运行时按对象的真实类型找方法
+        List&lt;Shape&gt; shapes = List.of(new Circle(1.0), new Rect(2.0, 3.0));
+        for (Shape s : shapes) System.out.println(s.name() + " " + s.area());
+    }
+}</code></pre></div>
+  <div class="tabpane" data-lang="python"><pre><code>import math
+from typing import Protocol
+
+class Shape(Protocol):
+    def area(self) -&gt; float: ...
+    def name(self) -&gt; str: ...
+
+class Circle:
+    def __init__(self, r): self.r = r
+    def area(self): return math.pi * self.r ** 2
+    def name(self): return "circle"
+
+class Rect:
+    def __init__(self, w, h): self.w, self.h = w, h
+    def area(self): return self.w * self.h
+    def name(self): return "rect"
+
+# 鸭子类型：运行时按名字查找方法
+for s in [Circle(1.0), Rect(2.0, 3.0)]:
+    print(s.name(), s.area())</code></pre></div>
+  <div class="tabpane" data-lang="rust"><pre><code>use std::f64::consts::PI;
+
+trait Shape {
+    fn area(&amp;self) -&gt; f64;
+    fn name(&amp;self) -&gt; String;
+}
+struct Circle(f64);
+struct Rect { w: f64, h: f64 }
+
+impl Shape for Circle {
+    fn area(&amp;self) -&gt; f64 { PI * self.0 * self.0 }
+    fn name(&amp;self) -&gt; String { "circle".into() }
+}
+impl Shape for Rect {
+    fn area(&amp;self) -&gt; f64 { self.w * self.h }
+    fn name(&amp;self) -&gt; String { "rect".into() }
+}
+
+// 静态分发：为 Circle、Rect 各生成一份
+fn show_static&lt;T: Shape&gt;(s: &amp;T) {
+    println!("{} {:.2}", s.name(), s.area());
+}
+// 动态分发：只有一份，通过虚表调用
+fn show_dyn(s: &amp;dyn Shape) {
+    println!("{} {:.2}", s.name(), s.area());
+}
+
+fn main() {
+    show_static(&amp;Circle(1.0));
+    show_dyn(&amp;Rect { w: 2.0, h: 3.0 });
+
+    // 异构集合只能用 trait 对象
+    let shapes: Vec&lt;Box&lt;dyn Shape&gt;&gt; = vec![Box::new(Circle(1.0)), Box::new(Rect { w: 2.0, h: 3.0 })];
+    let total: f64 = shapes.iter().map(|s| s.area()).sum();
+    println!("total = {total:.2}");
+    // &amp;dyn Shape 是胖指针：数据指针 + 虚表指针，共两个字
+    println!("{}", std::mem::size_of::&lt;&amp;dyn Shape&gt;() == 2 * std::mem::size_of::&lt;usize&gt;());
+}</code></pre></div>
+  <div class="cap">Java / Python 的多态默认是动态的；Rust 默认静态，要动态就显式写 <code>dyn</code>。选择是你的，不是语言替你定的。</div>
+</div>
+
+<h3>交互：trait 对象的虚表</h3>
+<p>选择变量 <code>s: Box&lt;dyn Shape&gt;</code> 里装的具体类型，再逐步看 <code>s.area()</code> 是怎么被调用的。（示意图：真实的虚表布局属于编译器实现细节，仅保证析构函数、大小、对齐与各方法指针这几项信息可用。）</p>
+<div class="p06-ctl">
+<button class="btn on" type="button" id="p06-c">装入 Circle</button>
+<button class="btn" type="button" id="p06-r">装入 Rect</button>
+<button class="btn" type="button" id="p06-next">▶ 下一步（调用 s.area()）</button>
+<button class="btn" type="button" id="p06-reset">重置</button>
+</div>
+<div class="p06-svgwrap">
+<svg viewBox="0 0 700 290" role="img" aria-label="Box&lt;dyn Shape&gt; 的胖指针指向堆上数据和虚表的示意图">
+<defs><marker id="p06-ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor" style="color:var(--mut)"/></marker></defs>
+<text class="t" x="20" y="22">栈：s（胖指针，16 字节）</text>
+<rect class="bx" x="20" y="30" width="190" height="90" rx="8"/>
+<rect class="cell" id="p06-cdata" x="30" y="40" width="170" height="32" rx="4"/><text x="42" y="61">data_ptr</text>
+<rect class="cell" id="p06-cvt" x="30" y="78" width="170" height="32" rx="4"/><text x="42" y="99">vtable_ptr</text>
+<text class="t" x="330" y="22">堆：具体值</text>
+<rect class="bx" x="330" y="30" width="340" height="52" rx="8"/>
+<rect class="cell" id="p06-heap" x="342" y="40" width="316" height="32" rx="4"/><text id="p06-heaptxt" x="354" y="61">Circle { r: 1.0 }</text>
+<text class="t" x="330" y="112">静态只读区：Circle 对应 Shape 的虚表</text>
+<rect class="bx" x="330" y="120" width="340" height="160" rx="8"/>
+<rect class="cell" x="342" y="130" width="316" height="26" rx="4"/><text x="354" y="148">drop_in_place::&lt;Circle&gt;</text>
+<rect class="cell" x="342" y="160" width="316" height="26" rx="4"/><text id="p06-sz" x="354" y="178">size = 8, align = 8</text>
+<rect class="cell" id="p06-carea" x="342" y="190" width="316" height="26" rx="4"/><text id="p06-areatxt" x="354" y="208">area  → &lt;Circle as Shape&gt;::area</text>
+<rect class="cell" x="342" y="220" width="316" height="26" rx="4"/><text id="p06-nametxt" x="354" y="238">name  → &lt;Circle as Shape&gt;::name</text>
+<path class="ar" id="p06-a1" d="M200 56 C 260 56, 280 56, 340 56"/>
+<path class="ar" id="p06-a2" d="M200 94 C 270 94, 280 140, 340 170"/>
+<path class="ar" id="p06-a3" d="M300 205 C 290 160, 290 90, 340 70" style="display:none"/>
+</svg>
+</div>
+<ol class="p06-steps" id="p06-steps">
+<li>取出 <code>vtable_ptr</code>，找到该具体类型的虚表。</li>
+<li>在虚表里按固定偏移取出 <code>area</code> 的函数指针。</li>
+<li>把 <code>data_ptr</code> 作为 <code>&amp;self</code> 传入，间接调用该函数。</li>
+</ol>
+<div class="p06-out" id="p06-out">点击“下一步”开始。</div>
+
+<h3>对象安全（dyn 兼容）</h3>
+<p>不是所有 trait 都能做成 <code>dyn Trait</code>。因为虚表里每个方法的签名必须固定、大小已知，所以以下情况<b>不能</b>用于 trait 对象：方法返回 <code>Self</code>、方法带泛型参数、关联函数没有 <code>self</code> 接收者。可以用 <code>where Self: Sized</code> 把这类方法从虚表中排除，其余方法仍可动态调用：</p>
+<pre><code>trait Animal {
+    fn name(&amp;self) -&gt; String;
+    // 返回 Self，对象里不知道具体类型，所以限定只能在已知具体类型时调用
+    fn boxed_clone(&amp;self) -&gt; Self where Self: Sized;
+    // 泛型方法同理
+    fn describe_with&lt;F: Fn(&amp;str) -&gt; String&gt;(&amp;self, f: F) -&gt; String where Self: Sized {
+        f(&amp;self.name())
+    }
+}
+
+#[derive(Clone)]
+struct Dog;
+impl Animal for Dog {
+    fn name(&amp;self) -&gt; String { "dog".into() }
+    fn boxed_clone(&amp;self) -&gt; Self { Dog }
+}
+
+fn main() {
+    let zoo: Vec&lt;Box&lt;dyn Animal&gt;&gt; = vec![Box::new(Dog)]; // 因为有 where Self: Sized，仍然可以 dyn
+    println!("{}", zoo[0].name());
+    println!("{}", Dog.describe_with(|n| n.to_uppercase()));
+}</code></pre>
+
+<div class="tip">选型经验：性能敏感的热路径与库内部优先用泛型；插件、异构集合、需要减小编译体积与编译时间时用 <code>dyn</code>。别一上来就为了“灵活”全用 <code>Box&lt;dyn&gt;</code>，也别为了“零成本”把每层都泛型化。</div>
+
+<h2>2. 智能指针</h2>
+<p>智能指针是“拥有数据并带额外行为”的结构体，实现了 <code>Deref</code>（像引用一样用）和 <code>Drop</code>（离开作用域时清理）。选哪个，取决于<b>谁拥有数据、是否共享、是否跨线程、是否需要运行时可变</b>：</p>
+<table>
+<tr><th>类型</th><th>所有权</th><th>线程</th><th>可变性</th><th>典型场景</th></tr>
+<tr><td><code>Box&lt;T&gt;</code></td><td>唯一</td><td>随 T</td><td>随所有者</td><td>递归类型、大对象放堆、<code>Box&lt;dyn Trait&gt;</code></td></tr>
+<tr><td><code>Rc&lt;T&gt;</code></td><td>共享（引用计数）</td><td>仅单线程</td><td>只读</td><td>图、树的共享节点</td></tr>
+<tr><td><code>Arc&lt;T&gt;</code></td><td>共享（原子计数）</td><td>可跨线程</td><td>只读</td><td>多线程共享配置、状态</td></tr>
+<tr><td><code>RefCell&lt;T&gt;</code></td><td>唯一</td><td>仅单线程</td><td>运行时检查借用（违规 panic）</td><td>借用规则编译期表达不了的场景</td></tr>
+<tr><td><code>Mutex&lt;T&gt;</code> / <code>RwLock&lt;T&gt;</code></td><td>唯一</td><td>可跨线程</td><td>运行时加锁</td><td>多线程可变共享（常配 <code>Arc</code>）</td></tr></table>
+<p>常见组合：单线程 <code>Rc&lt;RefCell&lt;T&gt;&gt;</code>，多线程 <code>Arc&lt;Mutex&lt;T&gt;&gt;</code>。先用下面的选择器练习判断：</p>
+<div id="p06-sp">
+<div class="p06-pick">
+<button class="btn" type="button" data-k="a">需要在堆上放一个递归链表节点</button>
+<button class="btn" type="button" data-k="b">多个所有者共享只读数据，单线程</button>
+<button class="btn" type="button" data-k="c">多个线程共享一个计数器并修改</button>
+<button class="btn" type="button" data-k="d">单线程里多个所有者都要修改同一个值</button>
+<button class="btn" type="button" data-k="e">多线程共享只读配置</button>
+</div>
+<div class="p06-out" id="p06-spo">选一个场景，看推荐的类型。</div>
+</div>
+<pre><code>use std::cell::RefCell;
+use std::rc::Rc;
+
+#[derive(Debug)]
+enum List {
+    Cons(i32, Box&lt;List&gt;), // 递归类型必须经过 Box 才有确定大小
+    Nil,
+}
+
+fn main() {
+    let l = List::Cons(1, Box::new(List::Cons(2, Box::new(List::Nil))));
+    println!("{l:?}");
+
+    // 单线程多所有者可变：Rc&lt;RefCell&lt;T&gt;&gt;
+    let shared = Rc::new(RefCell::new(vec![1]));
+    let a = Rc::clone(&amp;shared);
+    let b = Rc::clone(&amp;shared);
+    a.borrow_mut().push(2);
+    b.borrow_mut().push(3);
+    println!("{:?} count={}", shared.borrow(), Rc::strong_count(&amp;shared)); // [1, 2, 3] count=3
+
+    // RefCell 把借用检查推迟到运行时：同时两个可变借用会 panic，try_borrow_mut 则返回 Err
+    let g1 = shared.borrow_mut();
+    println!("second borrow ok? {}", shared.try_borrow_mut().is_ok()); // false
+    drop(g1);
+}</code></pre>
+<div class="note">循环引用：<code>Rc</code> 之间互相持有会导致引用计数永不归零，造成内存泄漏（安全代码里也允许）。父子关系中让子节点用 <code>Weak&lt;T&gt;</code>（不增加强引用计数）指向父节点即可打破环。</div>
+
+<h2>3. 迭代器</h2>
+<p><code>Iterator</code> 只要求实现一个 <code>next()</code> 方法，所有适配器（<code>map</code>、<code>filter</code>、<code>zip</code> 等）都是在它之上的默认方法。适配器是<b>惰性</b>的，直到遇到消费者（<code>collect</code>、<code>sum</code>、<code>for</code> 循环）才驱动；编译器通常能把整条管道内联成与手写循环相近的机器码（“零成本抽象”）。</p>
+<div class="codetabs">
+  <div class="tabbar">
+    <button class="btn" data-lang="java" type="button">Java</button>
+    <button class="btn" data-lang="python" type="button">Python</button>
+    <button class="btn" data-lang="rust" type="button">Rust</button>
+  </div>
+  <div class="tabpane" data-lang="java"><pre><code>import java.util.List;
+
+public class Main {
+    public static void main(String[] args) {
+        List&lt;String&gt; words = List.of("apple", "an", "cat", "to", "dodo", "eel");
+        List&lt;String&gt; r = words.stream()
+            .filter(w -&gt; w.length() &gt;= 3)
+            .map(String::toUpperCase)
+            .limit(3)
+            .toList();                         // JDK 16+
+        System.out.println(r);                 // [APPLE, CAT, DODO]
+    }
+}</code></pre></div>
+  <div class="tabpane" data-lang="python"><pre><code>from itertools import islice
+
+words = ["apple", "an", "cat", "to", "dodo", "eel"]
+# 生成器表达式是惰性的，islice 取前 3 个
+r = list(islice((w.upper() for w in words if len(w) &gt;= 3), 3))
+print(r)   # ['APPLE', 'CAT', 'DODO']</code></pre></div>
+  <div class="tabpane" data-lang="rust"><pre><code>fn main() {
+    let words = ["apple", "an", "cat", "to", "dodo", "eel"];
+    let r: Vec&lt;String&gt; = words
+        .iter()
+        .filter(|w| w.len() &gt;= 3)
+        .map(|w| w.to_uppercase())
+        .take(3)
+        .collect();
+    println!("{r:?}"); // ["APPLE", "CAT", "DODO"]
+}</code></pre></div>
+  <div class="cap">写法几乎一一对应。差别在实现：Rust 的泛型适配器在编译期单态化并内联；Java Stream 靠运行时对象链与 JIT 优化；Python 生成器每一步都是解释器层面的调用。性能差异请以自己的基准测试为准（见 07）。</div>
+</div>
+<h3>交互：逐步驱动一条惰性管道</h3>
+<p>管道：<code>(1..).filter(|x| x % 3 != 0).map(|x| x * x).take(4)</code>。每点一次“next()”，观察消费者向上游“拉”了几个元素。没有消费者时什么都不会发生。</p>
+<div class="p06-ctl"><button class="btn" type="button" id="p06-it-next">next()</button><button class="btn" type="button" id="p06-it-reset">重置</button></div>
+<div class="p06-pipe" id="p06-it-src"></div>
+<div class="p06-out" id="p06-it-out">尚未调用 next()：此时源与适配器都没有执行任何一步。</div>
+<pre><code>fn main() {
+    // inspect 可以看到惰性执行的顺序：只访问了 1..=5 就停了
+    let v: Vec&lt;i32&gt; = (1..)
+        .inspect(|x| println!("visit {x}"))
+        .filter(|x| x % 3 != 0)
+        .map(|x| x * x)
+        .take(4)
+        .collect();
+    println!("{v:?}"); // [1, 4, 16, 25]
+
+    // 常用消费者
+    let nums = [3, 1, 4, 1, 5, 9, 2, 6];
+    let total: i32 = nums.iter().sum();
+    let max = nums.iter().max().unwrap();
+    let evens = nums.iter().filter(|&amp;&amp;x| x % 2 == 0).count();
+    let pos = nums.iter().position(|&amp;x| x == 5);
+    println!("{total} {max} {evens} {pos:?}"); // 31 9 3 Some(4)
+}</code></pre>
+<h3>自己实现 Iterator</h3>
+<pre><code>struct Fib { a: u64, b: u64 }
+
+impl Iterator for Fib {
+    type Item = u64;
+    fn next(&amp;mut self) -&gt; Option&lt;u64&gt; {
+        let r = self.a;
+        self.a = self.b;
+        self.b = r.checked_add(self.b)?; // 溢出时返回 None 结束
+        Some(r)
+    }
+}
+
+fn main() {
+    // 只实现了 next，就自动拥有所有适配器
+    let v: Vec&lt;u64&gt; = Fib { a: 0, b: 1 }.filter(|x| x % 2 == 0).take(5).collect();
+    println!("{v:?}"); // [0, 2, 8, 34, 144]
+}</code></pre>
+<div class="note">常见坑：<code>iter()</code> 产出 <code>&amp;T</code>，<code>into_iter()</code> 消耗集合产出 <code>T</code>，<code>iter_mut()</code> 产出 <code>&amp;mut T</code>。<code>collect()</code> 往往需要类型标注（<code>Vec&lt;_&gt;</code> 或 turbofish <code>collect::&lt;Vec&lt;_&gt;&gt;()</code>）。</div>
+
+<h2>4. 宏：macro_rules! 与 derive</h2>
+<p>宏在编译期把代码变成代码，比函数灵活：可以接受可变数量参数、生成多条语句。Rust 有两类：</p>
+<ul>
+<li><b>声明宏</b>（<code>macro_rules!</code>）：基于模式匹配的“代码模板”，<code>println!</code>、<code>vec!</code> 都是它。</li>
+<li><b>过程宏</b>：用 Rust 代码处理 token 流，分三种：<code>#[derive(...)]</code> 派生宏、属性宏（如 <code>#[tokio::main]</code>、<code>#[test]</code>）、函数式宏。需要单独的 <code>proc-macro</code> crate，初学阶段只要会<b>使用</b>。</li>
+</ul>
+<pre><code>use std::collections::HashMap;
+
+macro_rules! hashmap {
+    // 模式：零个或多个 "键 =&gt; 值"，允许末尾逗号
+    ($($k:expr =&gt; $v:expr),* $(,)?) =&gt; {{
+        let mut m = HashMap::new();
+        $( m.insert($k, $v); )*
+        m
+    }};
+}
+
+// 递归宏：求最大值
+macro_rules! max {
+    ($x:expr) =&gt; ($x);
+    ($x:expr, $($rest:expr),+) =&gt; {{
+        let a = $x;
+        let b = max!($($rest),+);
+        if a &gt; b { a } else { b }
+    }};
+}
+
+fn main() {
+    let m = hashmap! { "a" =&gt; 1, "b" =&gt; 2, };
+    println!("{}", m["a"] + m["b"]); // 3
+    println!("{}", max!(3, 9, 4));   // 9
+}</code></pre>
+<div class="tip">声明宏的片段类型：<code>expr</code> 表达式、<code>ident</code> 标识符、<code>ty</code> 类型、<code>tt</code> 任意 token 树。<code>$(...)*</code> 表示重复。调试用 <code>cargo expand</code>（需单独安装）查看展开结果。</div>
+<h3>derive：自动生成样板代码</h3>
+<div class="codetabs">
+  <div class="tabbar">
+    <button class="btn" data-lang="java" type="button">Java</button>
+    <button class="btn" data-lang="python" type="button">Python</button>
+    <button class="btn" data-lang="rust" type="button">Rust</button>
+  </div>
+  <div class="tabpane" data-lang="java"><pre><code>// JDK 16+ 的 record 自动生成构造器、equals、hashCode、toString
+public record User(String name, int age) {}
+
+// Lombok（第三方注解处理器）可对普通类做类似的事：@Data</code></pre></div>
+  <div class="tabpane" data-lang="python"><pre><code>from dataclasses import dataclass
+
+@dataclass(frozen=True, order=True)
+class User:
+    name: str
+    age: int = 0
+
+print(User("ann", 30))          # User(name='ann', age=30)
+print(User("a") == User("a"))   # True</code></pre></div>
+  <div class="tabpane" data-lang="rust"><pre><code>#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+struct User {
+    name: String,
+    age: u32,
+}
+
+fn main() {
+    let u = User { name: "ann".into(), age: 30 };
+    println!("{u:?}");                       // User { name: "ann", age: 30 }
+    println!("{}", u == u.clone());          // true
+    println!("{:?}", User::default());       // User { name: "", age: 0 }
+}</code></pre></div>
+  <div class="cap">Rust 的 derive 在编译期生成 trait 实现，没有运行时反射。第三方库如 <code>serde</code>（<code>#[derive(Serialize, Deserialize)]</code>）、<code>clap</code>（<code>#[derive(Parser)]</code>）也是同一机制。</div>
+</div>
+
+<h2>5. unsafe：边界与安全抽象</h2>
+<p><code>unsafe</code> 不是“关掉检查”，而是让你使用<b>五种</b>额外能力，同时<b>由你负责</b>编译器无法验证的不变量：解引用裸指针、调用 <code>unsafe</code> 函数（含 FFI）、访问或修改可变静态变量、实现 <code>unsafe trait</code>、访问 <code>union</code> 字段。借用检查仍在工作。</p>
+<p>原则：<b>把 unsafe 收缩到很小的块里，在外面包一层安全 API</b>，并在 <code>// SAFETY:</code> 注释里写明为什么成立。标准库的 <code>Vec</code>、<code>split_at_mut</code> 都是这样做的。</p>
+<pre><code>/// 把可变切片从中间一分为二（标准库已有 split_at_mut，这里为了演示封装）
+fn split_mid(v: &amp;mut [i32]) -&gt; (&amp;mut [i32], &amp;mut [i32]) {
+    let len = v.len();
+    let mid = len / 2;
+    let ptr = v.as_mut_ptr();
+    // SAFETY: mid &lt;= len，两段范围 [0, mid) 与 [mid, len) 互不重叠，
+    // 且都来自同一个有效的独占借用 v，返回值的生命周期与 v 相同。
+    unsafe {
+        (
+            std::slice::from_raw_parts_mut(ptr, mid),
+            std::slice::from_raw_parts_mut(ptr.add(mid), len - mid),
+        )
+    }
+}
+
+fn main() {
+    let mut data = [1, 2, 3, 4, 5];
+    let (a, b) = split_mid(&amp;mut data);
+    a[0] = 10;
+    b[0] = 30;
+    println!("{data:?}"); // [10, 2, 30, 4, 5]
+}</code></pre>
+<div class="note">外面看到的是安全函数，调用者无法触发未定义行为（UB），这才叫“健全”（sound）。一旦你的安全 API 允许调用者在不写 <code>unsafe</code> 的情况下造成 UB，就是 bug。用 <code>cargo miri</code> 可以检查部分 UB；业务代码里 <code>unsafe</code> 越少越好，多数时候用现成的、被审计过的 crate。</div>
+
+<h2>6. 小测验</h2>
+<div class="quiz" data-answer="1"><b>需要把 <code>Circle</code>、<code>Rect</code> 等不同类型的对象放进同一个 <code>Vec</code>，应该用什么？</b>
+<button class="btn opt" type="button">A. <code>Vec&lt;T&gt;</code>，其中 <code>T: Shape</code></button>
+<button class="btn opt" type="button">B. <code>Vec&lt;Box&lt;dyn Shape&gt;&gt;</code></button>
+<button class="btn opt" type="button">C. <code>Vec&lt;impl Shape&gt;</code></button>
+<button class="btn opt" type="button">D. <code>Vec&lt;Rc&lt;Shape&gt;&gt;</code>（省略 dyn）</button>
+<div class="qe">解析：B。泛型 <code>Vec&lt;T&gt;</code> 的 T 是单一具体类型，装不下多种类型；<code>impl Trait</code> 同样代表某一个具体类型；edition 2021 起省略 <code>dyn</code> 是错误。</div></div>
+
+<div class="quiz" data-answer="2"><b>多线程里多个任务要共享并修改一个 <code>HashMap</code>，下列哪个组合合适？</b>
+<button class="btn opt" type="button">A. <code>Rc&lt;RefCell&lt;HashMap&gt;&gt;</code></button>
+<button class="btn opt" type="button">B. <code>Arc&lt;RefCell&lt;HashMap&gt;&gt;</code></button>
+<button class="btn opt" type="button">C. <code>Arc&lt;Mutex&lt;HashMap&gt;&gt;</code></button>
+<button class="btn opt" type="button">D. <code>Box&lt;HashMap&gt;</code></button>
+<div class="qe">解析：C。A 的 <code>Rc</code> 不是 <code>Send</code>；B 的 <code>RefCell</code> 不是 <code>Sync</code>，<code>Arc&lt;RefCell&lt;_&gt;&gt;</code> 不能跨线程；D 是唯一所有权，无法共享。</div></div>
+
+<div class="quiz" data-answer="0"><b>下面的代码会打印什么？<code>let it = (1..4).map(|x| { println!("m{x}"); x }); println!("done");</code></b>
+<button class="btn opt" type="button">A. 只打印 done（还会有“未使用的迭代器”警告）</button>
+<button class="btn opt" type="button">B. m1 m2 m3 done</button>
+<button class="btn opt" type="button">C. done m1 m2 m3</button>
+<button class="btn opt" type="button">D. 编译错误</button>
+<div class="qe">解析：A。迭代器适配器是惰性的，没有消费者就不执行。编译器会提示 <code>unused_must_use</code> 警告。</div></div>
+
+<h2>7. 练习</h2>
+<details class="exercise"><summary>练习 1：用 trait 对象实现可插拔的折扣策略</summary>
+<p>定义 <code>trait Discount { fn apply(&amp;self, price: f64) -&gt; f64; }</code>，实现 <code>Percent(f64)</code>（按比例打折）和 <code>Fixed(f64)</code>（立减，最低到 0）。用 <code>Vec&lt;Box&lt;dyn Discount&gt;&gt;</code> 依次应用到 100.0，预期 <code>Percent(0.9)</code> 再 <code>Fixed(5.0)</code> 得 85.0。</p>
+<details><summary>参考答案</summary>
+<pre><code>trait Discount {
+    fn apply(&amp;self, price: f64) -&gt; f64;
+}
+struct Percent(f64);
+struct Fixed(f64);
+
+impl Discount for Percent {
+    fn apply(&amp;self, price: f64) -&gt; f64 { price * self.0 }
+}
+impl Discount for Fixed {
+    fn apply(&amp;self, price: f64) -&gt; f64 { (price - self.0).max(0.0) }
+}
+
+fn main() {
+    let chain: Vec&lt;Box&lt;dyn Discount&gt;&gt; = vec![Box::new(Percent(0.9)), Box::new(Fixed(5.0))];
+    let final_price = chain.iter().fold(100.0, |p, d| d.apply(p));
+    assert!((final_price - 85.0).abs() &lt; 1e-9);
+    println!("{final_price}");
+}</code></pre></details>
+</details>
+
+<details class="exercise"><summary>练习 2：词频统计管道</summary>
+<p>给定一段文本，用迭代器统计单词出现次数（按小写、忽略标点），输出出现次数最多的前 2 个词；次数相同按字母序。例：<code>"the cat and the dog and the bird"</code> → <code>[("the", 3), ("and", 2)]</code>。</p>
+<details><summary>参考答案</summary>
+<pre><code>use std::collections::HashMap;
+
+fn top2(text: &amp;str) -&gt; Vec&lt;(String, usize)&gt; {
+    let mut counts: HashMap&lt;String, usize&gt; = HashMap::new();
+    for w in text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_lowercase())
+    {
+        *counts.entry(w).or_insert(0) += 1;
+    }
+    let mut v: Vec&lt;(String, usize)&gt; = counts.into_iter().collect();
+    // 次数降序，次数相同按字母序
+    v.sort_by(|a, b| b.1.cmp(&amp;a.1).then_with(|| a.0.cmp(&amp;b.0)));
+    v.into_iter().take(2).collect()
+}
+
+fn main() {
+    let r = top2("the cat and the dog and the bird");
+    assert_eq!(r, vec![("the".to_string(), 3), ("and".to_string(), 2)]);
+    println!("{r:?}");
+}</code></pre></details>
+</details>
+
+<details class="exercise"><summary>练习 3：写一个 <code>square_all!</code> 宏</summary>
+<p>写 <code>macro_rules! square_all</code>，接受任意个表达式，返回它们平方组成的数组，例如 <code>square_all!(1, 2, 3)</code> 得 <code>[1, 4, 9]</code>。</p>
+<details><summary>参考答案</summary>
+<pre><code>macro_rules! square_all {
+    ($($x:expr),* $(,)?) =&gt; { [$($x * $x),*] };
+}
+
+fn main() {
+    let a = square_all!(1, 2, 3);
+    assert_eq!(a, [1, 4, 9]);
+    println!("{a:?}");
+}
+// 提示：$x:expr 捕获的是完整表达式，square_all!(1 + 1) 得 4，而不是按文本拼接的 3；
+// 这与 C 的 #define 不同。</code></pre></details>
+</details>
+
+<h2>8. 小结</h2>
+<ul>
+<li>泛型是静态分发（快、体积大），<code>dyn Trait</code> 是动态分发（灵活、一次间接调用）；用 <code>where Self: Sized</code> 排除不符合对象安全的方法。</li>
+<li>选智能指针先问四件事：唯一还是共享，单线程还是多线程，是否需要可变，是否需要运行时检查。迭代器惰性、零成本，适配器链读起来像声明式查询。</li>
+<li>宏用于消除样板代码；<code>unsafe</code> 只在小块里使用，外面包安全 API 并写明 SAFETY 理由。</li>
+</ul>
+<p>下一步：进入 <a href="07-advanced-engineering.html">07 工程化</a>，把这些语言特性组织成可测试、可发布的项目。</p>
+</main>
+<script src="assets/common.js"></script>
+<script>
+(function(){
+  // ---- 虚表交互 ----
+  var cur='Circle', step=0;
+  var TYPES={
+    Circle:{heap:'Circle { r: 1.0 }',size:'size = 8, align = 8',ret:'area() = π·1² ≈ 3.14'},
+    Rect:{heap:'Rect { w: 2.0, h: 3.0 }',size:'size = 16, align = 8',ret:'area() = 2.0 × 3.0 = 6.0'}
+  };
+  function el(id){return document.getElementById(id);}
+  function render(){
+    var t=TYPES[cur];
+    el('p06-heaptxt').textContent=t.heap;
+    el('p06-sz').textContent=t.size;
+    el('p06-areatxt').textContent='area  → <'+cur+' as Shape>::area';
+    el('p06-nametxt').textContent='name  → <'+cur+' as Shape>::name';
+    el('p06-c').classList.toggle('on',cur==='Circle');
+    el('p06-r').classList.toggle('on',cur==='Rect');
+    var lis=el('p06-steps').children;
+    for(var i=0;i<lis.length;i++)lis[i].classList.toggle('on',i===step-1);
+    el('p06-cvt').classList.toggle('hl',step===1);
+    el('p06-a2').classList.toggle('hl',step===1);
+    el('p06-carea').classList.toggle('hl',step===2);
+    el('p06-cdata').classList.toggle('hl',step===3);
+    el('p06-a1').classList.toggle('hl',step===3);
+    el('p06-heap').classList.toggle('hl',step===3);
+    var msg=['点击“下一步”开始。',
+      '第 1 步：读 vtable_ptr，定位到 '+cur+' 的虚表。',
+      '第 2 步：虚表里的 area 槽位指向 <'+cur+' as Shape>::area。',
+      '第 3 步：以 data_ptr 作为 &self 调用它，返回 '+t.ret+'。'];
+    el('p06-out').textContent=msg[step];
+  }
+  el('p06-c').addEventListener('click',function(){cur='Circle';step=0;render();});
+  el('p06-r').addEventListener('click',function(){cur='Rect';step=0;render();});
+  el('p06-next').addEventListener('click',function(){step=step>=3?1:step+1;render();});
+  el('p06-reset').addEventListener('click',function(){step=0;render();});
+  render();
+
+  // ---- 智能指针选择器 ----
+  var SP={
+    a:'Box<List>：递归类型需要一层间接，Box 有确定的大小（一个指针），且拥有唯一所有权。',
+    b:'Rc<T>：单线程多所有者只读共享，引用计数非原子，开销小。',
+    c:'Arc<Mutex<u64>>：Arc 提供跨线程共享，Mutex 提供互斥修改。简单计数器也可用 AtomicU64。',
+    d:'Rc<RefCell<T>>：Rc 负责多所有者，RefCell 把借用检查推迟到运行时。违反借用规则会 panic。',
+    e:'Arc<T>：只读不需要锁，T 满足 Send + Sync 即可。'
+  };
+  document.querySelectorAll('#p06-sp button[data-k]').forEach(function(b){
+    b.addEventListener('click',function(){
+      document.querySelectorAll('#p06-sp button[data-k]').forEach(function(x){x.classList.remove('on');});
+      b.classList.add('on');
+      el('p06-spo').textContent=SP[b.dataset.k];
+    });
+  });
+
+  // ---- 迭代器管道 ----
+  // 管道：(1..).filter(x%3!=0).map(x*x).take(4)
+  var st;
+  function itReset(){st={n:0,out:[],visited:[],log:[]};itRender();el('p06-it-out').textContent='尚未调用 next()：此时源与适配器都没有执行任何一步。';el('p06-it-next').disabled=false;}
+  function itRender(){
+    var h='',max=Math.max(st.n,6);
+    for(var i=1;i<=max;i++){
+      var cls='it';
+      if(i<=st.n){cls+=(i%3!==0)?' keep':' drop';}
+      if(i===st.n)cls+=' cur';
+      h+='<span class="'+cls+'">'+i+(i<=st.n&&i%3!==0?'→'+i*i:'')+'</span>';
+    }
+    h+='<span class="it">…</span>';
+    el('p06-it-src').innerHTML=h;
+  }
+  function itNext(){
+    if(st.out.length>=4){el('p06-it-out').textContent='take(4) 已满：next() 返回 None，源不再被拉取。结果 '+JSON.stringify(st.out)+'。';el('p06-it-next').disabled=true;return;}
+    var pulled=[];
+    while(true){
+      st.n++;pulled.push(st.n);
+      if(st.n%3!==0){st.out.push(st.n*st.n);break;}
+    }
+    itRender();
+    el('p06-it-out').textContent='next() 向上游拉取了 '+pulled.join('、')+'：'+
+      (pulled.length>1?pulled.slice(0,-1).join('、')+' 被 filter 丢弃，':'')+
+      pulled[pulled.length-1]+' 通过并映射为 '+st.out[st.out.length-1]+'。已产出 '+JSON.stringify(st.out)+'。';
+  }
+  el('p06-it-next').addEventListener('click',itNext);
+  el('p06-it-reset').addEventListener('click',itReset);
+  itReset();
+})();
+</script>
+</body></html>

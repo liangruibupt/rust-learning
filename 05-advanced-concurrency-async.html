@@ -1,0 +1,546 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>05 并发与异步</title><link rel="stylesheet" href="assets/style.css">
+<style>
+.p05-lanes{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:12px 0}
+.p05-row{display:flex;align-items:center;gap:8px;margin:5px 0;font-size:12.5px}
+.p05-row .nm{width:92px;flex:none;color:var(--mut);text-align:right}
+.p05-track{position:relative;flex:1;height:20px;background:var(--panel2);border-radius:5px;overflow:hidden}
+.p05-seg{position:absolute;top:0;bottom:0;border-radius:4px}
+.p05-cpu{background:var(--acc)}
+.p05-io{background:repeating-linear-gradient(45deg,var(--acc2),var(--acc2) 5px,transparent 5px,transparent 9px);border:1px solid var(--acc2)}
+.p05-legend span{display:inline-block;margin-right:14px;font-size:12.5px}
+.p05-sw{display:inline-block;width:14px;height:10px;vertical-align:middle;margin-right:4px;border-radius:2px}
+.p05-ctl{display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin:8px 0}
+.p05-ctl label{font-size:13px}
+.p05-sum{font-size:13.5px;margin-top:8px}
+.p05-sum b{color:var(--acc)}
+.p05-state{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.p05-box{border:1px solid var(--line);background:var(--panel2);border-radius:8px;padding:6px 12px;font-size:13px;min-width:130px;text-align:center}
+.p05-box.ok{border-color:var(--ok)}.p05-box.bad{border-color:var(--bad)}
+</style></head>
+<body><main>
+<span class="badge lv-adv">进阶班 · 05</span>
+<h1>并发与异步：线程、Send/Sync、tokio</h1>
+<p class="lead">学完本页，你能写出编译期就排除数据竞争的多线程代码，并为 IO 密集和 CPU 密集任务选对工具。</p>
+
+<div class="card"><b>学习目标</b>
+<ul>
+<li>用 <code>std::thread</code>、<code>mpsc</code>、<code>Arc&lt;Mutex&lt;T&gt;&gt;</code> 写安全的多线程代码</li>
+<li>说明 <code>Send</code> / <code>Sync</code> 如何让数据竞争无法通过编译</li>
+<li>理解 async/await 与 Future 的惰性，用 tokio 写并发 IO</li>
+<li>区分 CPU 密集（线程 / rayon）与 IO 密集（async），避开阻塞 runtime</li>
+<li>对照 Python GIL 与 asyncio、JVM 线程与虚拟线程</li>
+</ul>
+<p class="mut">前置知识：01–04，尤其是所有权与借用。预计用时：50 分钟</p></div>
+
+<h2>1. 线程：spawn 与 move</h2>
+<p>Rust 的 <code>std::thread</code> 直接对应操作系统线程（1:1 模型）。<code>thread::spawn</code> 接收一个闭包，返回 <code>JoinHandle</code>，<code>join()</code> 等待线程结束并取回返回值。因为新线程可能比当前函数活得更久，闭包不能借用局部变量，通常要加 <code>move</code> 把所有权交给线程。</p>
+<pre><code>use std::thread;
+
+fn main() {
+    let data = vec![1, 2, 3, 4];
+    // move：把 data 的所有权交给新线程
+    let handle = thread::spawn(move || {
+        let sum: i32 = data.iter().sum();
+        sum
+    });
+    // println!("{:?}", data); // 编译错误：data 已被 move
+    let sum = handle.join().unwrap(); // 线程 panic 时 join 返回 Err
+    println!("sum = {sum}");
+}</code></pre>
+<div class="tip">只想临时借用局部变量？用作用域线程 <code>std::thread::scope</code>（Rust 1.63 起稳定）：作用域结束前所有线程必须结束，所以编译器允许借用。</div>
+<pre><code>use std::thread;
+
+fn main() {
+    let mut nums = vec![1, 2, 3, 4, 5, 6];
+    let (left, right) = nums.split_at_mut(3); // 两个互不重叠的可变借用
+    thread::scope(|s| {
+        s.spawn(|| left.iter_mut().for_each(|x| *x *= 10));
+        s.spawn(|| right.iter_mut().for_each(|x| *x += 1));
+    }); // 这里自动 join
+    println!("{nums:?}"); // [10, 20, 30, 5, 6, 7]
+}</code></pre>
+
+<h2>2. 共享状态与消息传递</h2>
+<p>两种思路：<b>共享内存 + 锁</b>（<code>Arc&lt;Mutex&lt;T&gt;&gt;</code>），或<b>消息传递</b>（<code>mpsc</code> 通道，“多生产者、单消费者”）。Rust 的特点是：锁<b>包着数据</b>，不拿到锁就摸不到数据，忘记加锁在语法上就写不出来。</p>
+<div class="codetabs">
+  <div class="tabbar">
+    <button class="btn" data-lang="java" type="button">Java</button>
+    <button class="btn" data-lang="python" type="button">Python</button>
+    <button class="btn" data-lang="rust" type="button">Rust</button>
+  </div>
+  <div class="tabpane" data-lang="java"><pre><code>import java.util.concurrent.locks.ReentrantLock;
+
+public class Counter {
+    static int counter = 0;                       // 数据与锁是两个独立的东西
+    static final ReentrantLock lock = new ReentrantLock();
+
+    public static void main(String[] args) throws Exception {
+        Thread[] ts = new Thread[8];
+        for (int i = 0; i &lt; ts.length; i++) {
+            ts[i] = new Thread(() -&gt; {
+                for (int j = 0; j &lt; 1000; j++) {
+                    lock.lock();
+                    try { counter++; } finally { lock.unlock(); }
+                    // 忘了加锁？编译照样通过，运行时才出错
+                }
+            });
+            ts[i].start();
+        }
+        for (Thread t : ts) t.join();
+        System.out.println(counter);              // 8000
+    }
+}</code></pre></div>
+  <div class="tabpane" data-lang="python"><pre><code>import threading
+
+counter = 0
+lock = threading.Lock()
+
+def work():
+    global counter
+    for _ in range(1000):
+        with lock:            # counter += 1 不是原子操作，仍然需要锁
+            counter += 1
+
+ts = [threading.Thread(target=work) for _ in range(8)]
+for t in ts: t.start()
+for t in ts: t.join()
+print(counter)                # 8000</code></pre></div>
+  <div class="tabpane" data-lang="rust"><pre><code>use std::sync::{Arc, Mutex};
+use std::thread;
+
+fn main() {
+    // Arc：线程安全的引用计数；Mutex：把数据锁在里面
+    let counter = Arc::new(Mutex::new(0u32));
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let counter = Arc::clone(&amp;counter);
+        handles.push(thread::spawn(move || {
+            for _ in 0..1000 {
+                *counter.lock().unwrap() += 1; // guard 离开作用域自动解锁
+            }
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    println!("{}", *counter.lock().unwrap()); // 8000
+}</code></pre></div>
+  <div class="cap">三者都得到 8000。区别：Java / Python 的锁与数据分离，忘加锁是运行时 bug；Rust 的 <code>Mutex&lt;T&gt;</code> 拥有数据，不 <code>lock()</code> 就拿不到 <code>&amp;mut T</code>。</div>
+</div>
+
+<h3>mpsc 通道</h3>
+<pre><code>use std::sync::mpsc;
+use std::thread;
+
+fn main() {
+    let (tx, rx) = mpsc::channel::&lt;String&gt;();
+    for id in 0..3 {
+        let tx = tx.clone(); // 多个生产者：克隆发送端
+        thread::spawn(move || {
+            tx.send(format!("worker {id} done")).unwrap();
+        });
+    }
+    drop(tx); // 丢掉原始发送端，否则下面的 for 永远等不到通道关闭
+    let mut msgs: Vec&lt;String&gt; = rx.iter().collect(); // 所有发送端都 drop 后迭代结束
+    msgs.sort();
+    println!("{msgs:?}");
+}</code></pre>
+<div class="note">常见坑：忘记 <code>drop(tx)</code> 导致接收端一直阻塞；持有 <code>MutexGuard</code> 时做耗时操作或再去拿另一把锁，会拖慢甚至死锁。Rust <b>防数据竞争，不防死锁</b>。线程 panic 时锁会“中毒”（poisoned），<code>lock()</code> 返回 <code>Err</code>。</div>
+
+<h2>3. Send 与 Sync：数据竞争为什么编译不过</h2>
+<p>两个标记 trait（marker trait，没有方法），由编译器自动推导：</p>
+<table><tr><th>trait</th><th>含义</th><th>典型反例</th></tr>
+<tr><td><code>Send</code></td><td>值可以<b>移动</b>到另一个线程</td><td><code>Rc&lt;T&gt;</code>（引用计数非原子）</td></tr>
+<tr><td><code>Sync</code></td><td><code>&amp;T</code> 可以被多个线程<b>同时持有</b>（等价于 <code>&amp;T: Send</code>）</td><td><code>Cell</code>、<code>RefCell</code>（无同步的内部可变性）</td></tr></table>
+<p><code>thread::spawn</code> 的签名要求闭包 <code>F: Send + 'static</code>，闭包捕获的所有东西都得是 <code>Send</code>。把 <code>Rc</code> 传进去，编译器直接拒绝：</p>
+<pre><code>use std::rc::Rc;
+use std::thread;
+
+fn main() {
+    let rc = Rc::new(5);
+    thread::spawn(move || {
+        println!("{rc}");
+    });
+}
+// error[E0277]: `Rc&lt;i32&gt;` cannot be sent between threads safely</code></pre>
+<p>点选下面几种类型，看它们是否满足 <code>Send</code> / <code>Sync</code>：</p>
+<div id="p05-ss">
+<div>
+<button class="btn" type="button" data-t="i32">i32</button>
+<button class="btn" type="button" data-t="String">String</button>
+<button class="btn" type="button" data-t="Rc">Rc&lt;T&gt;</button>
+<button class="btn" type="button" data-t="Arc">Arc&lt;T&gt;</button>
+<button class="btn" type="button" data-t="Cell">RefCell&lt;T&gt;</button>
+<button class="btn" type="button" data-t="Mutex">Mutex&lt;T&gt;</button>
+<button class="btn" type="button" data-t="Raw">*mut T（裸指针）</button>
+<button class="btn" type="button" data-t="Guard">MutexGuard&lt;T&gt;</button>
+</div>
+<div class="p05-state"><div class="p05-box" id="p05-send">Send：—</div><div class="p05-box" id="p05-sync">Sync：—</div></div>
+<div class="mut" id="p05-why">选一个类型查看原因。</div>
+</div>
+<div class="tip">记忆法：<code>Arc&lt;T&gt;</code> 要跨线程共享，需要 <code>T: Send + Sync</code>。<code>Arc&lt;RefCell&lt;T&gt;&gt;</code> 不行，要换 <code>Arc&lt;Mutex&lt;T&gt;&gt;</code>：<code>Mutex&lt;T&gt;</code> 只要 <code>T: Send</code> 就是 <code>Sync</code>，因为同一时刻只有一个线程能碰里面的值。</div>
+
+<h2>4. async/await 与 Future</h2>
+<p><code>async fn</code> 返回一个 <code>Future</code>：一个状态机，描述“将来会产出一个值的计算”。它是<b>惰性</b>的：只创建、不 <code>.await</code>（或不交给 runtime 驱动）就什么都不会执行。Rust 标准库只定义 <code>Future</code> trait，<b>没有内置 runtime</b>，需要 tokio 这类库来调度。</p>
+<div class="codetabs">
+  <div class="tabbar">
+    <button class="btn" data-lang="java" type="button">Java</button>
+    <button class="btn" data-lang="python" type="button">Python</button>
+    <button class="btn" data-lang="rust" type="button">Rust</button>
+  </div>
+  <div class="tabpane" data-lang="java"><pre><code>import java.util.concurrent.Executors;
+
+// JDK 21 虚拟线程：继续写阻塞风格代码
+
+public class Main {
+    static String fetch(int id) throws InterruptedException {
+        Thread.sleep(100);                       // 阻塞写法，虚拟线程下很便宜
+        return "item-" + id;
+    }
+    public static void main(String[] args) throws Exception {
+        try (var ex = Executors.newVirtualThreadPerTaskExecutor()) {
+            var fs = new java.util.ArrayList&lt;java.util.concurrent.Future&lt;String&gt;&gt;();
+            for (int i = 0; i &lt; 3; i++) {
+                int id = i;
+                fs.add(ex.submit(() -&gt; fetch(id)));
+            }
+            for (var f : fs) System.out.println(f.get());
+        }
+    }
+}</code></pre></div>
+  <div class="tabpane" data-lang="python"><pre><code>import asyncio
+
+async def fetch(i: int) -&gt; str:
+    await asyncio.sleep(0.1)       # 模拟 IO
+    return f"item-{i}"
+
+async def main():
+    # gather 并发运行；协程对象创建后也要被 await/调度才会执行
+    results = await asyncio.gather(*(fetch(i) for i in range(3)))
+    print(results)
+
+asyncio.run(main())</code></pre></div>
+  <div class="tabpane" data-lang="rust"><pre><code>use std::time::Duration;
+
+async fn fetch(i: u32) -&gt; String {
+    tokio::time::sleep(Duration::from_millis(100)).await; // 模拟 IO
+    format!("item-{i}")
+}
+
+#[tokio::main]
+async fn main() {
+    // join! 在同一个任务里并发推进多个 Future
+    let (a, b, c) = tokio::join!(fetch(0), fetch(1), fetch(2));
+    println!("{a} {b} {c}"); // 总耗时约 100ms，而不是 300ms
+}</code></pre></div>
+  <div class="cap">Java 的注释说明：JDK 21 虚拟线程让你继续写阻塞风格代码；Python 与 Rust 是显式 <code>async/await</code>。Rust 与 Python 的协程都需要事件循环驱动，区别在于 Rust 的 Future 不会自行启动，也没有内置 runtime。</div>
+</div>
+<p><code>Cargo.toml</code> 依赖（本页 tokio 示例都按此配置，版本以 crates.io 当前为准）：</p>
+<pre><code>[dependencies]
+tokio = { version = "1", features = ["full"] }</code></pre>
+
+<h3>惰性：不 await 就不执行</h3>
+<pre><code>async fn hello() {
+    println!("hello from future");
+}
+
+#[tokio::main]
+async fn main() {
+    let fut = hello(); // 什么都没打印：只是构造了状态机
+    println!("future created");
+    fut.await;         // 这里才真正执行
+}
+// 输出顺序：future created → hello from future</code></pre>
+
+<h3>spawn：让任务在 runtime 上独立运行</h3>
+<pre><code>use std::time::Duration;
+use tokio::time::sleep;
+
+#[tokio::main]
+async fn main() {
+    let mut set = tokio::task::JoinSet::new();
+    for i in 0..5u64 {
+        set.spawn(async move {
+            sleep(Duration::from_millis(50 * (5 - i))).await;
+            i
+        });
+    }
+    // 按完成顺序收集结果
+    while let Some(res) = set.join_next().await {
+        println!("task {} finished", res.unwrap());
+    }
+}</code></pre>
+<p><code>tokio::spawn</code> 要求 Future 是 <code>Send + 'static</code>（多线程 runtime 下任务可能在线程间迁移）。这又回到了第 3 节：在 <code>.await</code> 点之间持有 <code>Rc</code> 或 <code>std::sync::MutexGuard</code>，会让整个 Future 变成非 <code>Send</code>，编译报错。</p>
+
+<h3>用 mpsc 与 select! 协调任务</h3>
+<pre><code>use std::time::Duration;
+use tokio::{sync::mpsc, time};
+
+#[tokio::main]
+async fn main() {
+    let (tx, mut rx) = mpsc::channel::&lt;u32&gt;(8); // 有界通道：满了 send 会等待（背压）
+    tokio::spawn(async move {
+        for i in 0..3 {
+            tx.send(i).await.unwrap();
+            time::sleep(Duration::from_millis(20)).await;
+        }
+    }); // tx 在任务结束时 drop，通道随之关闭
+
+    let timeout = time::sleep(Duration::from_secs(1));
+    tokio::pin!(timeout);
+    loop {
+        tokio::select! {
+            msg = rx.recv() =&gt; match msg {
+                Some(v) =&gt; println!("got {v}"),
+                None =&gt; break, // 发送端全部关闭
+            },
+            _ = &amp;mut timeout =&gt; {
+                println!("timeout");
+                break;
+            }
+        }
+    }
+}</code></pre>
+
+<h2>5. 交互：线程 vs async 的时间线</h2>
+<p>设想 N 个请求，每个请求先花 CPU 做一点处理，再等待 IO（网络/磁盘）。调整参数，观察三种执行方式的总耗时。数值是教学用的简化模型（忽略调度开销和线程创建成本），目的是看清<b>等待 IO 的时间能否被别的任务利用</b>。</p>
+<div class="p05-ctl">
+<label>任务数 N：<input type="range" id="p05-n" min="2" max="8" value="4"> <b id="p05-nv">4</b></label>
+<label>CPU 片段(ms)：<input type="range" id="p05-cpu" min="5" max="80" step="5" value="20"> <b id="p05-cpuv">20</b></label>
+<label>IO 等待(ms)：<input type="range" id="p05-io" min="20" max="200" step="10" value="100"> <b id="p05-iov">100</b></label>
+<label>CPU 核数：<input type="range" id="p05-cores" min="1" max="8" value="4"> <b id="p05-coresv">4</b></label>
+</div>
+<div class="p05-lanes" id="p05-lanes"></div>
+<div class="p05-legend"><span><i class="p05-sw p05-cpu"></i>占用 CPU</span><span><i class="p05-sw p05-io"></i>等待 IO（不占 CPU）</span></div>
+<div class="p05-sum" id="p05-sum"></div>
+<div class="note">把 IO 等待调到最小、CPU 片段调到最大，再看 async（单线程）的那条线：<b>CPU 密集时 async 没有优势</b>，因为单线程一次只能算一个任务。这时应该用线程或 rayon，把计算分到多个核上。</div>
+
+<h2>6. 不要阻塞 runtime：CPU 密集与阻塞调用</h2>
+<p>async 任务是协作式调度：只有遇到 <code>.await</code> 才会让出线程。在 async 函数里直接做长时间计算或调用阻塞 API（<code>std::thread::sleep</code>、同步文件/网络 IO），会占住 runtime 的工作线程，其他任务全部饿死。解决办法是 <code>spawn_blocking</code>，把它放到专用的阻塞线程池：</p>
+<pre><code>use std::time::Duration;
+
+fn heavy(n: u64) -&gt; u64 {
+    // 模拟 CPU 密集 / 阻塞调用
+    (0..n).fold(0u64, |a, x| a.wrapping_add(x * x))
+}
+
+#[tokio::main]
+async fn main() {
+    let ticker = tokio::spawn(async {
+        for i in 0..3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            println!("tick {i}");
+        }
+    });
+
+    // 错误做法：直接在 async 里调用 heavy(...)，会卡住当前工作线程
+    // 正确做法：交给阻塞线程池
+    let r = tokio::task::spawn_blocking(|| heavy(50_000_000)).await.unwrap();
+    println!("heavy = {r}");
+    ticker.await.unwrap();
+}</code></pre>
+<table><tr><th>负载</th><th>首选</th><th>原因</th></tr>
+<tr><td>大量并发网络 IO（几千到几十万连接）</td><td>async + tokio</td><td>任务比线程轻得多，等待时不占线程</td></tr>
+<tr><td>CPU 密集（数据并行）</td><td>线程 / <code>rayon</code></td><td>需要真正的多核并行</td></tr>
+<tr><td>少量并发 + 阻塞库</td><td>普通线程</td><td>逻辑最简单，不需要把整条调用链改成 async</td></tr>
+<tr><td>async 中夹杂阻塞调用</td><td><code>spawn_blocking</code></td><td>保护 runtime 工作线程</td></tr></table>
+<p>rayon 的用法非常短（<code>rayon = "1"</code>）：</p>
+<pre><code>use rayon::prelude::*;
+
+fn main() {
+    let total: u64 = (1..=1_000_000u64).into_par_iter().map(|x| x * x % 7).sum();
+    println!("{total}");
+}</code></pre>
+<div class="note">异步里的锁：跨 <code>.await</code> 持有锁时用 <code>tokio::sync::Mutex</code>；锁只在短临界区内、不跨 <code>.await</code>，用 <code>std::sync::Mutex</code> 更快（tokio 官方文档的建议）。</div>
+
+<h2>7. 与 Python GIL、JVM 线程对照</h2>
+<table>
+<tr><th></th><th>Rust</th><th>Python (CPython)</th><th>Java (JVM)</th></tr>
+<tr><td>线程模型</td><td>OS 线程 1:1；async 任务由 runtime 调度</td><td>OS 线程，但同一时刻只有一个执行字节码（GIL）</td><td>平台线程 1:1；JDK 21 起有虚拟线程（M:N）</td></tr>
+<tr><td>CPU 密集多核并行</td><td>直接可行</td><td>线程不行，用 multiprocessing 或 C 扩展释放 GIL；3.13 起有可选的 free-threaded 构建（实验性）</td><td>直接可行</td></tr>
+<tr><td>IO 密集高并发</td><td>async / tokio</td><td>asyncio 或线程</td><td>虚拟线程；或 NIO / 响应式</td></tr>
+<tr><td>数据竞争</td><td>编译期排除（Send/Sync）</td><td>GIL 保护解释器内部，业务层复合操作仍需锁</td><td>运行时问题，靠 <code>synchronized</code>、<code>volatile</code>、并发容器与评审</td></tr>
+<tr><td>async 的“染色”</td><td>有：async 函数只能被 async 调用或 block_on</td><td>有：同样需要事件循环</td><td>虚拟线程方案没有染色</td></tr></table>
+<div class="tip">选型提示：如果团队主要是 IO 密集的服务，Java 虚拟线程让你不改代码风格就拿到高并发；Rust 的优势在于同时拿到<b>无 GC 的延迟</b>和<b>编译期并发安全</b>，代价是 async 生态的学习成本。</div>
+
+<h2>8. 小测验</h2>
+<div class="quiz" data-answer="2"><b>下面哪段代码无法通过编译？</b>
+<button class="btn opt" type="button">A. 把 <code>Arc&lt;Mutex&lt;Vec&lt;i32&gt;&gt;&gt;</code> 的克隆 move 进 <code>thread::spawn</code></button>
+<button class="btn opt" type="button">B. 把 <code>String</code> move 进 <code>thread::spawn</code></button>
+<button class="btn opt" type="button">C. 把 <code>Rc&lt;String&gt;</code> move 进 <code>thread::spawn</code></button>
+<button class="btn opt" type="button">D. 用 <code>mpsc::Sender&lt;i32&gt;</code> 的克隆在多个线程发送</button>
+<div class="qe">解析：C。<code>Rc</code> 的引用计数不是原子操作，不是 <code>Send</code>，<code>thread::spawn</code> 要求闭包 <code>Send</code>。A 用 <code>Arc</code> 与 <code>Mutex</code>，B 的 <code>String</code> 是 <code>Send</code>，D 的 <code>Sender&lt;T: Send&gt;</code> 也是 <code>Send</code>。</div></div>
+
+<div class="quiz" data-answer="1"><b>下面的代码会输出什么？</b>
+<pre><code>async fn say() { println!("A"); }
+#[tokio::main]
+async fn main() {
+    let f = say();
+    println!("B");
+    f.await;
+}</code></pre>
+<button class="btn opt" type="button">A. A 然后 B</button>
+<button class="btn opt" type="button">B. B 然后 A</button>
+<button class="btn opt" type="button">C. 只输出 B</button>
+<button class="btn opt" type="button">D. 编译错误</button>
+<div class="qe">解析：B。Future 是惰性的，<code>say()</code> 只构造状态机，直到 <code>.await</code> 才执行函数体。（如果去掉 <code>f.await</code>，则是 C，并且编译器会警告 Future 未被使用。）</div></div>
+
+<div class="quiz" data-answer="3"><b>在 tokio 的 async 函数里要解析一个 200MB 的 JSON，该怎么做？</b>
+<button class="btn opt" type="button">A. 直接在 async 函数里解析，再 <code>.await</code> 一次</button>
+<button class="btn opt" type="button">B. 加 <code>async</code> 关键字，解析自然变成非阻塞</button>
+<button class="btn opt" type="button">C. 用 <code>std::thread::sleep</code> 让出 CPU</button>
+<button class="btn opt" type="button">D. 用 <code>spawn_blocking</code>（或 rayon）放到阻塞线程池</button>
+<div class="qe">解析：D。解析是纯 CPU 工作，没有 <code>.await</code> 点，直接做会占住工作线程。<code>async</code> 关键字本身不会把同步代码变成非阻塞，<code>thread::sleep</code> 本身就是阻塞调用。</div></div>
+
+<h2>9. 练习</h2>
+<details class="exercise"><summary>练习 1：并行求和，两种写法</summary>
+<p>把 <code>1..=1_000_000</code> 的平方和分给 4 个线程计算。写法一用 <code>thread::spawn</code> + <code>join</code> 返回部分和；写法二用 <code>mpsc</code> 汇总部分和。两种结果都应等于 <code>333333833333500000</code>。</p>
+<details><summary>参考答案</summary>
+<pre><code>use std::sync::mpsc;
+use std::thread;
+
+fn part(lo: u64, hi: u64) -&gt; u64 {
+    (lo..=hi).map(|x| x * x).sum()
+}
+
+fn main() {
+    let n = 1_000_000u64;
+    let chunk = n / 4;
+    let ranges: Vec&lt;(u64, u64)&gt; = (0..4)
+        .map(|i| (i * chunk + 1, (i + 1) * chunk))
+        .collect();
+
+    // 写法一：join 返回值
+    let handles: Vec&lt;_&gt; = ranges
+        .iter()
+        .map(|&amp;(lo, hi)| thread::spawn(move || part(lo, hi)))
+        .collect();
+    let s1: u64 = handles.into_iter().map(|h| h.join().unwrap()).sum();
+
+    // 写法二：通道汇总
+    let (tx, rx) = mpsc::channel();
+    for (lo, hi) in ranges {
+        let tx = tx.clone();
+        thread::spawn(move || tx.send(part(lo, hi)).unwrap());
+    }
+    drop(tx);
+    let s2: u64 = rx.iter().sum();
+
+    println!("{s1} {s2}");
+    assert_eq!(s1, 333_333_833_333_500_000);
+    assert_eq!(s1, s2);
+}</code></pre></details>
+</details>
+
+<details class="exercise"><summary>练习 2：并发请求 + 超时（tokio）</summary>
+<p>写 <code>async fn fetch(id, delay_ms)</code>，用 <code>tokio::time::sleep</code> 模拟请求。并发发起 5 个请求，延迟分别为 50、100、150、200、1000ms，给每个请求加 300ms 超时，打印成功与超时的数量（预期 4 成功、1 超时）。提示：<code>tokio::time::timeout</code>、<code>futures</code> 不是必需的，可用 <code>JoinSet</code>。</p>
+<details><summary>参考答案</summary>
+<pre><code>use std::time::Duration;
+use tokio::task::JoinSet;
+use tokio::time::{sleep, timeout};
+
+async fn fetch(id: u32, delay_ms: u64) -&gt; u32 {
+    sleep(Duration::from_millis(delay_ms)).await;
+    id
+}
+
+#[tokio::main]
+async fn main() {
+    let delays = [50u64, 100, 150, 200, 1000];
+    let mut set = JoinSet::new();
+    for (i, d) in delays.into_iter().enumerate() {
+        set.spawn(async move {
+            timeout(Duration::from_millis(300), fetch(i as u32, d)).await
+        });
+    }
+    let (mut ok, mut timed_out) = (0, 0);
+    while let Some(res) = set.join_next().await {
+        match res.unwrap() {
+            Ok(_) =&gt; ok += 1,
+            Err(_) =&gt; timed_out += 1, // Elapsed
+        }
+    }
+    println!("ok = {ok}, timeout = {timed_out}"); // ok = 4, timeout = 1
+}</code></pre></details>
+</details>
+
+<h2>10. 小结</h2>
+<ul>
+<li>线程用 <code>move</code> 转移所有权；共享可变状态用 <code>Arc&lt;Mutex&lt;T&gt;&gt;</code>，或改用 <code>mpsc</code> 通道传消息。<code>Send</code>/<code>Sync</code> 让数据竞争编译不过，但死锁仍要自己避免。</li>
+<li>Future 惰性、没有内置 runtime；IO 密集用 tokio，CPU 密集用线程或 rayon，async 里的阻塞调用交给 <code>spawn_blocking</code>。</li>
+<li>对照：Python 受 GIL 限制 CPU 并行，Java 有虚拟线程换来无染色的高并发，Rust 提供无 GC 与编译期并发安全。</li>
+</ul>
+<p>下一步：进入 <a href="06-advanced-traits-smartptr-macros.html">06 trait、智能指针与宏</a>，看 <code>dyn Trait</code>、<code>Rc</code>/<code>RefCell</code> 与迭代器如何组合出抽象能力。</p>
+</main>
+<script src="assets/common.js"></script>
+<script>
+(function(){
+  // ---- Send / Sync 速查 ----
+  var P05_TYPES = {
+    i32:{s:1,y:1,w:'基本类型，没有共享可变状态。'},
+    String:{s:1,y:1,w:'拥有堆数据且无内部可变性，可移动、可共享引用。'},
+    Rc:{s:0,y:0,w:'引用计数用普通整数加减，多线程同时改会出错，因此既不能 Send 也不能 Sync。跨线程请用 Arc。'},
+    Arc:{s:1,y:1,w:'原子引用计数。注意：仅当 T: Send + Sync 时 Arc<T> 才是 Send + Sync。'},
+    Cell:{s:1,y:0,w:'RefCell<T> 在 T: Send 时可以移动到别的线程（Send），但借用标记没有同步，&RefCell 不能被多线程同时持有，所以不是 Sync。'},
+    Mutex:{s:1,y:1,w:'T: Send 时 Mutex<T> 同时是 Send 与 Sync：锁保证同一时刻只有一个线程访问内部值。'},
+    Raw:{s:0,y:0,w:'裸指针没有任何安全保证，编译器默认两者都不实现。需要时由 unsafe impl 手动声明，并自己负责正确性。'},
+    Guard:{s:0,y:1,w:'MutexGuard<T> 不是 Send（某些平台要求加锁和解锁发生在同一线程）；当 T: Sync 时它是 Sync。'}
+  };
+  var box=document.getElementById('p05-ss');
+  if(box){
+    box.querySelectorAll('button[data-t]').forEach(function(b){
+      b.addEventListener('click',function(){
+        box.querySelectorAll('button[data-t]').forEach(function(x){x.classList.remove('on');});
+        b.classList.add('on');
+        var d=P05_TYPES[b.dataset.t];
+        var se=document.getElementById('p05-send'), sy=document.getElementById('p05-sync');
+        se.textContent='Send：'+(d.s?'是':'否'); se.className='p05-box '+(d.s?'ok':'bad');
+        sy.textContent='Sync：'+(d.y?'是':'否'); sy.className='p05-box '+(d.y?'ok':'bad');
+        document.getElementById('p05-why').textContent=d.w;
+      });
+    });
+  }
+  // ---- 时间线模型 ----
+  function g(id){return +document.getElementById(id).value;}
+  function seg(l,w,total,cls,text){
+    return '<div class="p05-seg '+cls+'" style="left:'+(l/total*100)+'%;width:'+Math.max(w/total*100,0.4)+'%" title="'+text+'"></div>';
+  }
+  function p05Render(){
+    var n=g('p05-n'),c=g('p05-cpu'),io=g('p05-io'),cores=g('p05-cores');
+    ['n','cpu','io','cores'].forEach(function(k,i){document.getElementById('p05-'+k+'v').textContent=[n,c,io,cores][i];});
+    // 1) 顺序
+    var seqEnd=n*(c+io);
+    // 2) 每任务一线程，cores 个核：CPU 片段在核上排队，IO 并行
+    var thr=[],coreFree=[];for(var k=0;k<cores;k++)coreFree.push(0);
+    var thrEnd=0;
+    for(var i=0;i<n;i++){
+      var m=0;for(var j=1;j<cores;j++)if(coreFree[j]<coreFree[m])m=j;
+      var st=coreFree[m];coreFree[m]=st+c;
+      thr.push([st,st+c,st+c+io]);thrEnd=Math.max(thrEnd,st+c+io);
+    }
+    // 3) async 单线程：CPU 片段依次执行，IO 并行
+    var asy=[],t=0,asyEnd=0;
+    for(i=0;i<n;i++){asy.push([t,t+c,t+c+io]);t+=c;asyEnd=Math.max(asyEnd,t+io);}
+    var total=Math.max(seqEnd,1);
+    var h='';
+    function lane(title,arr){
+      h+='<div class="p05-row"><div class="nm"><b>'+title+'</b></div><div class="p05-track"></div></div>';
+      arr.forEach(function(a,i){
+        h+='<div class="p05-row"><div class="nm">任务 '+(i+1)+'</div><div class="p05-track">'+
+          seg(a[0],a[1]-a[0],total,'p05-cpu','CPU '+a[0]+'→'+a[1]+'ms')+
+          seg(a[1],a[2]-a[1],total,'p05-io','IO '+a[1]+'→'+a[2]+'ms')+'</div></div>';
+      });
+    }
+    var seqArr=[];for(i=0;i<n;i++)seqArr.push([i*(c+io),i*(c+io)+c,(i+1)*(c+io)]);
+    lane('顺序执行',seqArr);lane('每任务一线程（'+cores+' 核）',thr);lane('async 单线程',asy);
+    document.getElementById('p05-lanes').innerHTML=h;
+    document.getElementById('p05-sum').innerHTML='总耗时：顺序 <b>'+seqEnd+'ms</b>，线程 <b>'+thrEnd+'ms</b>，async 单线程 <b>'+asyEnd+'ms</b>。'+
+      (asyEnd<=thrEnd?' IO 等待占主导时，async 单线程已经接近多线程。':' 多核让各任务的 CPU 片段并行，线程更快；async 单线程里 CPU 片段只能排队。');
+  }
+  ['p05-n','p05-cpu','p05-io','p05-cores'].forEach(function(id){document.getElementById(id).addEventListener('input',p05Render);});
+  p05Render();
+})();
+</script>
+</body></html>
