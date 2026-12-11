@@ -167,6 +167,7 @@ assert_eq!(out.stderr, golden("stderr"));</code></pre>
 <div class="tip">提示：golden 由 Python 版生成，意味着“旧实现就是规格”。如果发现 Python 版本身有 bug，先修 Python、重新生成 golden、再让 Rust 跟上，不要让两边悄悄分叉。</div>
 
 <h2>5. 计时：只引用实测数字</h2>
+<div class="note">跑 <code>bench.py</code> 前有两个前提：(1) 先 <code>cd rust &amp;&amp; cargo build --release</code>，否则脚本退出并提示 <code>missing ...: run `cargo build --release` in rust/ first</code>；(2) <code>rustc</code> 必须在 <code>PATH</code> 中（脚本会把工具链版本写进报告），否则退出并提示 <code>rustc not found in PATH; add ~/.cargo/bin to PATH</code>，修复：<code>export PATH="$HOME/.cargo/bin:$PATH"</code>。常见于 rustup 没有改写 shell 配置的新开 shell。<br>说明：rustc 缺失这条路径是通过阅读代码，以及对同一段 try/except 的隔离测试确认的，没有在没有 rustc 的环境里完整跑过一次 bench。</div>
 <p><code>bench/bench.py</code> 做的事：用固定种子生成 100 万行数据；先校验两个版本在大文件上输出逐字节一致，不一致就不计时；每个场景预热 1 次后重复多次，报告最小值与中位数；打印 Python / rustc 版本与机器信息。下表是作者在一台 Apple Silicon Mac（Darwin arm64，10 逻辑核）上、2026-12-11 运行的一次结果，机器当时并非空闲，仅供参考，请自己重跑。</p>
 <table>
 <tr><th>场景</th><th>Python 3.13.5 最小 / 中位（秒）</th><th>Rust 1.100.1 release 最小 / 中位（秒）</th><th>中位数倍率</th></tr>

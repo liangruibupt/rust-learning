@@ -45,6 +45,13 @@ python bench/bench.py
 
 想把构建产物放到别处：`export CARGO_TARGET_DIR=/some/dir`，`test_parity.py` 与 `bench.py` 都会读取它。做完实验可删除 `rust/target/` 与 `bench/data/`。
 
+> **跑 `bench.py` 前的两个前提**
+>
+> 1. 先构建 release 二进制：`cd rust && cargo build --release`。否则脚本退出并提示 `missing ...: run `cargo build --release` in rust/ first`。
+> 2. `rustc` 必须在 `PATH` 中（脚本会把工具链版本写进报告）。否则退出并提示 `rustc not found in PATH; add ~/.cargo/bin to PATH`，修复：`export PATH="$HOME/.cargo/bin:$PATH"`。常见于 rustup 没有改写 shell 配置的新开 shell。
+>
+> 说明：rustc 缺失这条路径是通过阅读代码，以及对同一段 try/except 的隔离测试确认的，没有在没有 rustc 的环境里完整跑过一次 bench。
+
 ## 命令行接口
 
 ```
