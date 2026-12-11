@@ -21,10 +21,15 @@ def _wait(port, timeout=20):
     raise RuntimeError(f"port {port} did not open")
 
 
-def start_fastapi(port=PY_PORT):
+# 两种 FastAPI 配置，都是单 worker。显式指定 loop/http，避免装了 uvloop/httptools 后 uvicorn 自动切换。
+FASTAPI_PLAIN = ["--loop", "asyncio", "--http", "h11"]        # 纯 Python：asyncio 事件循环 + h11
+FASTAPI_STD = ["--loop", "uvloop", "--http", "httptools"]     # uvicorn[standard] 的快路径
+
+
+def start_fastapi(port=PY_PORT, extra=FASTAPI_PLAIN):
     p = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "app:app", "--host", "127.0.0.1", "--port", str(port),
-         "--log-level", "warning"],
+         "--log-level", "warning", *extra],
         cwd=os.path.join(LAB, "python"))
     _wait(port)
     return p
@@ -46,7 +51,9 @@ def stop(p):
 
 if __name__ == "__main__":
     # python bench/servers.py contract：各启动一次，跑契约测试，然后停止
-    for name, starter, port in [("fastapi", start_fastapi, PY_PORT), ("axum", start_axum, RS_PORT)]:
+    for name, starter, port in [("fastapi", start_fastapi, PY_PORT),
+                                ("fastapi-std", lambda: start_fastapi(extra=FASTAPI_STD), PY_PORT),
+                                ("axum", start_axum, RS_PORT)]:
         proc = starter()
         try:
             r = subprocess.run([sys.executable, os.path.join(LAB, "tests", "contract.py"), f"http://127.0.0.1:{port}"])

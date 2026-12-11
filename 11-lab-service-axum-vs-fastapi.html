@@ -90,32 +90,36 @@ OK: 32 checks passed against http://127.0.0.1:8102
 <div class="tip">Rust 侧另有 <code>rust/tests/api.rs</code>，用 <code>tower::ServiceExt::oneshot</code> 直接调用 Router，不开端口，速度快，适合日常开发；黑盒脚本负责保证两个语言的实现对外一致。两者互补。</div>
 
 <h2>4. 压测：怎么测才不自欺</h2>
-<p><code>bench/load.py</code> 是一个自带的轻量客户端（4 个进程，每进程 asyncio + 原生 socket，HTTP/1.1 keep-alive）。它会自己启动两个服务（只绑 127.0.0.1），每个场景先<b>预热 3 秒</b>（不计入），再<b>测量 8 秒</b>，重复 3 轮取中位数，结束后停止服务。</p>
-<pre><code>python bench/load.py --out bench/results.json    # 约 3.5 分钟</code></pre>
+<p><code>bench/load.py</code> 是一个自带的轻量客户端（4 个进程，每进程 asyncio + 原生 socket，HTTP/1.1 keep-alive）。它会依次启动三种配置的服务（FastAPI 两种、axum 一种，只绑 127.0.0.1），每个场景先<b>预热 3 秒</b>（不计入），再<b>测量 8 秒</b>，重复 3 轮取中位数，结束后停止服务。</p>
+<pre><code>python bench/load.py --out bench/results.json    # 约 5 分钟</code></pre>
 <p>下面是我在一台机器上跑出的真实结果（<code>labs/axum-vs-fastapi/bench/results.json</code>，2026-12-11）：</p>
 <table>
-<tr><th>场景</th><th>FastAPI rps</th><th>axum rps</th><th>FastAPI p50 / p99 (ms)</th><th>axum p50 / p99 (ms)</th></tr>
-<tr><td><code>/health</code></td><td>5,789</td><td>27,598</td><td>10.61 / 17.49</td><td>2.29 / 3.11</td></tr>
-<tr><td>POST + GET <code>/items</code></td><td>5,337</td><td>27,372</td><td>11.87 / 14.88</td><td>2.33 / 2.86</td></tr>
-<tr><td><code>/cpu?n=3000</code></td><td>495</td><td>25,135</td><td>15.98 / 21.33</td><td>0.30 / 0.56</td></tr>
+<tr><th>场景</th><th>FastAPI 纯 Python rps</th><th>FastAPI standard rps</th><th>axum rps</th><th>p50 / p99 (ms)：纯 Python</th><th>standard</th><th>axum</th></tr>
+<tr><td><code>/health</code></td><td>5,566</td><td>10,020</td><td>27,683</td><td>10.80 / 23.28</td><td>6.14 / 12.57</td><td>2.29 / 2.92</td></tr>
+<tr><td>POST + GET <code>/items</code></td><td>4,896</td><td>7,283</td><td>27,536</td><td>12.61 / 21.81</td><td>7.69 / 31.00</td><td>2.30 / 2.88</td></tr>
+<tr><td><code>/cpu?n=3000</code></td><td>526</td><td>571</td><td>24,287</td><td>15.07 / 20.29</td><td>13.56 / 21.29</td><td>0.31 / 0.67</td></tr>
 </table>
-<div class="p11-bar p11-py"><b>FastAPI</b><i id="p11-b1" data-v="5789"></i><span>health 5,789</span></div>
-<div class="p11-bar p11-rs"><b>axum</b><i id="p11-b2" data-v="27598"></i><span>health 27,598</span></div>
-<div class="p11-bar p11-py"><b>FastAPI</b><i id="p11-b3" data-v="495"></i><span>cpu 495</span></div>
-<div class="p11-bar p11-rs"><b>axum</b><i id="p11-b4" data-v="25135"></i><span>cpu 25,135</span></div>
-<p>空闲内存（RSS）：FastAPI 约 51 MB，axum 约 2.6 MB。</p>
-<p><b>测量条件</b>：Apple M1 Pro，macOS 26.7.3；Python 3.13.5、FastAPI 0.136.3、uvicorn 0.35.0（单进程）；rustc 1.100.1、axum 0.8.9（release 构建）。health 与 items 场景 64 条连接，cpu 场景 8 条连接。</p>
+<p><b>配置说明</b>：两种 FastAPI 都是 uvicorn 0.35.0 <b>单进程、单 worker</b>，应用代码完全相同。“纯 Python”＝<code>--loop asyncio --http h11</code>（没有 uvloop，没有 httptools）；“standard”＝<code>uvicorn[standard]</code> 的快路径 <code>--loop uvloop --http httptools</code>（uvloop 0.24.0、httptools 0.9.0）。两种配置都显式写出这两个参数，因为装了这两个包后 uvicorn 默认会自动启用它们。三者用同一份压测脚本、同样的预热与轮数。</p>
+<div class="p11-bar p11-py"><b>FastAPI 纯</b><i id="p11-b1" data-v="5566"></i><span>health 5,566</span></div>
+<div class="p11-bar p11-py"><b>FastAPI std</b><i id="p11-b5" data-v="10020"></i><span>health 10,020</span></div>
+<div class="p11-bar p11-rs"><b>axum</b><i id="p11-b2" data-v="27683"></i><span>health 27,683</span></div>
+<div class="p11-bar p11-py"><b>FastAPI 纯</b><i id="p11-b3" data-v="526"></i><span>cpu 526</span></div>
+<div class="p11-bar p11-py"><b>FastAPI std</b><i id="p11-b6" data-v="571"></i><span>cpu 571</span></div>
+<div class="p11-bar p11-rs"><b>axum</b><i id="p11-b4" data-v="24287"></i><span>cpu 24,287</span></div>
+<p>空闲内存（RSS）：FastAPI 纯 Python 约 51 MB，standard 约 54 MB，axum 约 2.6 MB。</p>
+<p><b>测量条件</b>：Apple M1 Pro，macOS 26.7.3；Python 3.13.5、FastAPI 0.136.3、uvicorn 0.35.0（单进程）、uvloop 0.24.0、httptools 0.9.0；rustc 1.100.1、axum 0.8.9（release 构建）。health 与 items 场景 64 条连接，cpu 场景 8 条连接。</p>
 <div class="note"><b>这些数字能说明什么、不能说明什么</b>
 <ul>
-<li><b>是量级，不是定论</b>：单机回环，客户端与服务端抢同一台机器；测量时宿主机 load average 一百以上。同一脚本更早的一次运行里，FastAPI items 三轮在 2,287–3,532 rps 之间摆动。你自己的机器会得到不同的数字。</li>
+<li><b>是量级，不是定论</b>：单机回环，客户端与服务端抢同一台机器；测量时宿主机 load average 约 25–45（有其他进程在跑）。同一脚本更早的一次运行里，FastAPI items 三轮在 2,287–3,532 rps 之间摆动；本次 standard 配置的 items 三轮是 8,135 / 7,283 / 6,516。你自己的机器会得到不同的数字。</li>
 <li><b>客户端是 Python</b>，axum 的真实上限可能比这里更高。</li>
 <li><b>闭环压测</b>：固定连接数，延迟约等于连接数 ÷ 吞吐，所以吞吐低的一方延迟必然高。它不是固定到达率下的延迟。</li>
 <li><b>内存</b>只有启动后的 RSS。压测结束时 FastAPI 的 RSS 读数反而比启动时低（macOS 内存压缩），所以结束时的读数不可用。</li>
+<li><b>FastAPI 配置影响很大</b>：换成 uvloop + httptools 后 health 约快 1.8 倍、items 约 1.5 倍，所以“FastAPI 比 axum 慢多少”取决于你拿哪种配置比。cpu 场景几乎不变（571 对 526，在噪声范围内），因为时间花在 GIL 下的 Python 循环里，不在事件循环或 HTTP 解析上。多 worker 和 I/O 密集场景没有测。</li>
 <li><b>/cpu 场景</b>比较的是“GIL 下的单核解释执行”与“多核编译执行”，两个因素叠在一起，不是纯粹的语言速度。</li>
 </ul></div>
 
 <h2>5. 差距什么时候重要，什么时候不重要</h2>
-<p>上表里 health 场景差约 5 倍，cpu 场景差约 50 倍。但这两个场景都<b>没有任何等待</b>：没有数据库、没有下游调用。真实服务的一次请求常常是这样的：</p>
+<p>上表里 health 场景 axum 约为 FastAPI 的 2.8 倍（对 standard 配置）到 5.0 倍（对纯 Python 配置），cpu 场景约 43 到 46 倍。但这两个场景都<b>没有任何等待</b>：没有数据库、没有下游调用。真实服务的一次请求常常是这样的：</p>
 <table>
 <tr><th>请求类型</th><th>时间花在哪</th><th>换成 axum 的收益</th></tr>
 <tr><td>I/O 密集：查数据库 20 ms、调下游 30 ms，自身逻辑 0.2 ms</td><td>等待网络与数据库</td><td>很小。框架开销占比不到 1%，瓶颈在数据库和下游，换语言不会让它们变快。省的主要是并发连接多时的内存与 CPU</td></tr>
@@ -139,9 +143,9 @@ OK: 32 checks passed against http://127.0.0.1:8102
 <button class="btn opt" type="button">A. 普通 def 会让 Python 代码绕过 GIL</button>
 <button class="btn opt" type="button">B. async def 不能返回 JSON</button>
 <button class="btn opt" type="button">C. 普通 def 被放进线程池，CPU 计算不会卡住事件循环；但仍受 GIL 限制</button>
-<div class="qe">解析：C 对。A 错：线程池里的 Python 字节码依然受 GIL 约束，所以实测 cpu 场景只有约 495 rps。B 错：两种写法都能返回 JSON。</div></div>
+<div class="qe">解析：C 对。A 错：线程池里的 Python 字节码依然受 GIL 约束，所以实测 cpu 场景只有约 530–570 rps。B 错：两种写法都能返回 JSON。</div></div>
 
-<div class="quiz" data-answer="0"><b>压测结果里 axum 只比 FastAPI 快 5 倍，而不是你预期的 50 倍。下面哪个解释最应该先排查？</b>
+<div class="quiz" data-answer="0"><b>压测结果里 axum 在 health 场景只比 FastAPI 快 3–5 倍，而不是你预期的 50 倍。下面哪个解释最应该先排查？</b>
 <button class="btn opt" type="button">A. 压测客户端本身（Python）是否先成为了瓶颈，或客户端与服务端在抢同一台机器的 CPU</button>
 <button class="btn opt" type="button">B. Rust 编译器没有做优化，所以必须换成别的语言</button>
 <button class="btn opt" type="button">C. 回环网络会让 Rust 变慢</button>
@@ -179,7 +183,7 @@ async fn slow(Query(q): Query&lt;BTreeMap&lt;String, String&gt;&gt;) -&gt; Respo
 <h2>8. 小结</h2>
 <ul>
 <li>对比两个实现先固定契约，并用同一套黑盒测试守住错误路径，否则比较的不是同一个东西。</li>
-<li>压测要预热、多轮取中位数、写明版本与条件；本实验在单机上测得无等待场景下 axum 吞吐约为 FastAPI 的 5 倍（health）到 50 倍（cpu），但这些数字有很大噪声与客户端限制。</li>
+<li>压测要预热、多轮取中位数、写明版本与条件；本实验在单机上测得无等待场景下 axum 吞吐约为单进程 FastAPI 的 2.8–5 倍（health，取决于是否用 uvloop + httptools）到 43–46 倍（cpu），但这些数字有很大噪声与客户端限制，且没测多 worker。</li>
 <li>差距在 CPU 密集与高并发小请求时重要，在等待数据库或下游的 I/O 密集服务里通常不重要；迁移前先 profile。</li>
 </ul>
 <p>下一步：回到 <a href="08-practice-migration-strategy.html">第 08 页</a>，把本实验的测量方法用到你自己的服务上，决定第一个迁移点。</p>
@@ -187,8 +191,8 @@ async fn slow(Query(q): Query&lt;BTreeMap&lt;String, String&gt;&gt;) -&gt; Respo
 <script src="assets/common.js"></script>
 <script>
 (function(){
-  var max=27598;
-  for(var i=1;i<=4;i++){var b=document.getElementById('p11-b'+i);b.style.width=Math.max(2,b.getAttribute('data-v')/max*320)+'px';}
+  var max=27683;
+  for(var i=1;i<=6;i++){var b=document.getElementById('p11-b'+i);b.style.width=Math.max(2,b.getAttribute('data-v')/max*320)+'px';}
   var t=document.getElementById('p11-total'),io=document.getElementById('p11-io'),x=document.getElementById('p11-x'),out=document.getElementById('p11-out');
   function calc(){
     var T=+t.value,I=+io.value,X=+x.value;

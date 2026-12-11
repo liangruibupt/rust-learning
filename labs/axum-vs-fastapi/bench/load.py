@@ -5,7 +5,7 @@
 - 客户端是多进程 asyncio + 原生 socket 的 HTTP/1.1 keep-alive 客户端，
   本身是 Python，对 axum 可能先成为瓶颈（见 README 的“已知限制”）。
 - 每个场景先预热 WARMUP 秒（不计入），再测 DURATION 秒；重复 ROUNDS 轮，报告每轮中位数。
-- FastAPI：uvicorn 单进程；axum：release 构建，tokio 多线程（默认核数）。
+- FastAPI：uvicorn 单进程，两种配置：fastapi（asyncio + h11）与 fastapi-std（uvloop + httptools）；axum：release 构建，tokio 多线程（默认核数）。
 用法：python bench/load.py [--duration 8 --warmup 3 --rounds 3 --out results.json]
 """
 import argparse
@@ -111,10 +111,11 @@ def main():
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
 
-    import fastapi, uvicorn  # noqa: E401
+    import fastapi, uvicorn, uvloop, httptools  # noqa: E401
     meta = {
         "machine": platform.platform(), "cpu": subprocess.getoutput("sysctl -n machdep.cpu.brand_string"),
         "python": platform.python_version(), "fastapi": fastapi.__version__, "uvicorn": uvicorn.__version__,
+        "uvloop": uvloop.__version__, "httptools": httptools.__version__,
         "rustc": subprocess.getoutput("rustc --version 2>/dev/null || ~/.cargo/bin/rustc --version"),
         "axum": next((l.split('"')[1] for l in open(os.path.join(servers.LAB, "rust", "Cargo.lock")).read().split("[[package]]")
                       if 'name = "axum"' in l for l in [l.split("version = ")[1]]), "?"),
@@ -122,6 +123,7 @@ def main():
     }
     results = {}
     for name, starter, port in [("fastapi", servers.start_fastapi, servers.PY_PORT),
+                                ("fastapi-std", lambda: servers.start_fastapi(extra=servers.FASTAPI_STD), servers.PY_PORT),
                                 ("axum", servers.start_axum, servers.RS_PORT)]:
         proc = starter()
         try:
