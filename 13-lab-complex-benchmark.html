@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>13 实操：中等复杂度项目的迁移与基准</title><link rel="stylesheet" href="assets/style.css">
+<style>
+.p13-flow{display:flex;flex-wrap:wrap;gap:8px;align-items:stretch;margin:12px 0}
+.p13-flow div{flex:1 1 150px;border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:10px;font-size:14px}
+.p13-flow b{display:block;margin-bottom:4px}
+.p13-flow .p13-rs{border-color:var(--acc)}
+.p13-legend{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;margin:6px 0}
+.p13-legend i{display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+.p13-chart{border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:10px;margin:10px 0;overflow-x:auto}
+.p13-chart svg{display:block;max-width:100%;height:auto}
+.p13-chart text{fill:var(--fg);font-size:12px}
+.p13-chart .p13-ax{stroke:var(--line)}
+.p13-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}
+.p13-kv td:first-child{white-space:nowrap}
+</style></head>
+<body><main>
+<span class="badge lv-prac">落地班 · 13</span>
+<h1>实操：中等复杂度项目的迁移与基准</h1>
+<p class="lead">学完本页，你能在一个多模块、有配置、有校验、有动态特性的 Python 项目上，做出“纯 Python / Python+Rust 扩展 / 全 Rust”三个输出一致的版本，用真实数据比较耗时、内存和迁移成本，并据此判断值不值得迁。</p>
+
+<div class="card"><b>学习目标</b>
+<ul>
+<li>把一个多阶段数据管道（解析 → 校验 → 关联聚合 → 排名 → 序列化）拆成模块，并说明哪些阶段该迁</li>
+<li>用 PyO3 的 <code>#[pyclass]</code> 句柄避免在 Python 与 Rust 之间逐条转换数据</li>
+<li>用 golden 文件与边角 fixture 保证三个版本逐字节一致</li>
+<li>读懂端到端与分阶段的基准结果，说清测量条件与噪声，不夸大加速比</li>
+<li>复盘迁移成本：代码量、摩擦点、哪些 Python 特性难移植</li>
+</ul>
+<p class="mut">前置知识：08 页（迁移策略）、09 页（PyO3 热点加速）、03 页（错误处理）。预计用时：60 分钟。代码在 <code>labs/complex-bench/</code>。</p></div>
+
+<h2>1. 项目与架构</h2>
+<p>09 页的热点是一个孤立的小函数。真实项目更像下面这样：数据要被解析、按配置校验、与另一张表关联、聚合、排名，最后输出报告。输入是订单 JSONL（每行带自由格式的 <code>meta</code> 与 <code>tags</code>）、客户表和一份声明式配置。</p>
+<div class="p13-flow">
+<div><b>① load</b>读文件、逐行 <code>json.loads</code>、按 schema 校验、id 去重；非法记录按原因计数</div>
+<div><b>② join_aggregate</b>与客户表关联；按客户、国家、渠道、细分、月份聚合（整数分）</div>
+<div><b>③ rank</b>整数得分排名，同分按客户 id 升序</div>
+<div><b>④ serialize</b>键排序、紧凑、UTF-8 的 JSON 报告</div>
+</div>
+<p>三个变体的分工不同：</p>
+<table>
+<tr><th>变体</th><th>① load</th><th>② join_aggregate</th><th>③ rank</th><th>④ serialize</th></tr>
+<tr><td>A 纯 Python</td><td>Python</td><td>Python</td><td>Python</td><td>Python</td></tr>
+<tr><td>B Python + Rust 扩展</td><td><b>Rust</b></td><td><b>Rust</b></td><td>Python</td><td>Python</td></tr>
+<tr><td>C 全 Rust</td><td>Rust</td><td>Rust</td><td>Rust</td><td>Rust</td></tr>
+</table>
+<h3>目录结构</h3>
+<pre><code>labs/complex-bench/
+  config.json            声明式 schema、渠道白名单、得分权重
+  python/cbench/         变体 A：config / schema / loader / aggregate / rank / report / pipeline
+  python/gen_data.py     固定种子的数据生成器（约 4% 非法、1% 重复 id、1% 未知客户）
+  rust/src/              cbcore：config / load / validate / aggregate / report / pipeline / py(可选)
+  rust/src/bin/          变体 C 的命令行
+  tests/                 pytest 一致性 + 边角 fixture + golden
+  bench/                 run_bench.py（基准）、make_tables.py
+  results/               results.json（原始数据）、results.md
+  EFFORT_LOG.md          迁移工作量记录</code></pre>
+
+<h3>动态的部分：schema 是数据</h3>
+<p>校验规则不写死在代码里，而是 <code>config.json</code> 里的一个列表。Python 版在运行时按 <code>type</code> 查函数表解释它；Rust 版把它解析成 <code>enum Rule</code>，用 <code>match</code> 穷尽处理。</p>
+<div class="codetabs">
+  <div class="tabbar">
+    <button class="btn" data-lang="java" type="button">Java</button>
+    <button class="btn" data-lang="python" type="button">Python</button>
+    <button class="btn" data-lang="rust" type="button">Rust</button>
+  </div>
+  <div class="tabpane" data-lang="java"><pre><code>// 常见写法：Map&lt;String, BiFunction&lt;Object, Rule, String&gt;&gt; 函数表，
+// 或 sealed interface Rule + switch 模式匹配（Java 21）
+sealed interface Rule permits Prefixed, IntRange, Timestamp, EnumOf {}
+String check(Object v, Rule r) {
+    return switch (r) {
+        case IntRange ir -&gt; (v instanceof Long n &amp;&amp; n &gt;= ir.min() &amp;&amp; n &lt;= ir.max()) ? null : "range";
+        default -&gt; null; // 其余规则略
+    };
+}</code></pre></div>
+  <div class="tabpane" data-lang="python"><pre><code>def _int(v, r):
+    if type(v) is not int or not (I64_MIN &lt;= v &lt;= I64_MAX):  # 排除 bool
+        return "type"
+    if v &lt; r["min"] or v &gt; r["max"]:
+        return "range"
+    return None
+
+CHECKERS = {"prefixed": _prefixed, "int": _int, "timestamp": _timestamp, "enum": _enum}</code></pre></div>
+  <div class="tabpane" data-lang="rust"><pre><code>pub enum Rule {
+    Prefixed { prefix: String, min_digits: usize },
+    Int { min: i64, max: i64 },
+    Timestamp,
+    Enum(HashSet&lt;String&gt;),
+}
+
+Rule::Int { min, max } =&gt; match v.as_i64() {
+    None => Some("type"),
+    Some(n) if n &lt; *min || n &gt; *max =&gt; Some("range"),
+    Some(_) =&gt; None,
+},</code></pre></div>
+  <div class="cap">同一条规则：Python 在运行时查表；Rust 在编译期穷尽匹配，新增规则类型却忘了处理会编译失败。<code>as_i64()</code> 对 bool、浮点、超出 i64 的数都返回 <code>None</code>，恰好对应 Python 里 <code>type(v) is int</code> 的判断。</div>
+</div>
+
+<h2>2. 变体 B：边界不要逐条转换</h2>
+<p>B 的核心设计是 <code>Batch</code>：<code>load</code> 把解析好的订单留在 Rust 内存里，只返回一个句柄；<code>join_aggregate</code> 在 Rust 里用这个句柄继续算，最后只把客户数量级的结果转成 Python 对象。如果让 <code>load</code> 返回 <code>list[dict]</code> 再传回 Rust 聚合，50 万行要跨边界两次，转换开销会吃掉大部分收益。</p>
+<pre><code>#[pyclass]
+struct Batch {
+    orders: Vec&lt;Order&gt;,                 // 留在 Rust 内存
+    errors: BTreeMap&lt;String, u64&gt;,
+    lines: u64,
+    tags_total: u64,
+}
+
+#[pymethods]
+impl Batch {
+    fn join_aggregate(&amp;self, py: Python&lt;'_&gt;, customers_path: &amp;str) -&gt; PyResult&lt;AggTuple&gt; {
+        let customers = load_customers(customers_path)?;
+        let agg = py.detach(|| join_aggregate(&amp;self.orders, &amp;customers)); // 计算时释放 GIL
+        /* 只把客户行（数量级 = 客户数）转成元组返回 */
+    }
+}</code></pre>
+<div class="note">注意：<code>#[pyo3(get)]</code> 对 <code>Vec</code> 字段的 getter 每次访问都会克隆整个向量。本实验让 <code>join_aggregate</code> 一次返回一个元组，Python 侧 <code>Agg(*tuple)</code> 只取一次。</div>
+
+<h2>3. 如何运行</h2>
+<pre><code>export PATH="$HOME/.cargo/bin:$PATH"
+cd labs/complex-bench/rust
+export CARGO_TARGET_DIR=$PWD/../.cargo-target      # 已在 .gitignore，用完删除
+
+cargo build --release                               # 变体 C
+maturin build --release -o ../.cargo-target/wheels  # 变体 B 的 wheel
+mkdir -p ../.cargo-target/ext &amp;&amp; unzip -oq ../.cargo-target/wheels/*.whl -d ../.cargo-target/ext
+
+cargo test &amp;&amp; cargo clippy --all-targets -- -D warnings &amp;&amp; cargo fmt --check
+cd .. &amp;&amp; python -m pytest tests -q                   # 三变体输出逐字节一致
+python bench/run_bench.py &amp;&amp; python bench/make_tables.py</code></pre>
+<p>完整命令与预期输出见 <code>labs/complex-bench/README.md</code>。一致性是基准的前提：<code>run_bench.py</code> 每个规模结束后比较三个变体的输出文件，不一致则整个基准失败。</p>
+
+<h2>4. 实测结果</h2>
+<div class="note" id="p13-env">测量条件加载中……</div>
+<p>下面的图由页面内嵌的 <code>results.json</code> 数据用 SVG 实时绘制。数据是本机一次真实运行的结果，不是估算。换机器、换数据分布都会变，请自己重跑。</p>
+
+<div class="p13-row"><b>规模：</b><span id="p13-sizes"></span></div>
+<div class="p13-legend"><span><i style="background:var(--warn)"></i>A 纯 Python</span><span><i style="background:var(--vio)"></i>B Python+Rust</span><span><i style="background:var(--ok)"></i>C 纯 Rust</span></div>
+
+<h3>4.1 端到端耗时（中位数，竖线为 5 次重复的最小–最大）</h3>
+<div class="p13-chart" id="p13-c1"></div>
+<h3>4.2 分阶段耗时（毫秒，中位数）</h3>
+<div class="p13-legend"><span><i style="background:var(--acc)"></i>load</span><span><i style="background:var(--vio)"></i>join_aggregate</span><span><i style="background:var(--ok)"></i>rank</span><span><i style="background:var(--bad)"></i>serialize</span></div>
+<div class="p13-chart" id="p13-c2"></div>
+<h3>4.3 吞吐（行/秒，三个规模）</h3>
+<div class="p13-chart" id="p13-c3"></div>
+<h3>4.4 峰值内存（RSS，MB，含解释器）</h3>
+<div class="p13-chart" id="p13-c4"></div>
+<div id="p13-table"></div>
+
+<h3>怎么读这些数字</h3>
+<ul>
+<li><b>加速只有约 3 倍，不是几十倍。</b>Rust 版为了与 Python 语义逐条对齐，用 <code>serde_json::Value</code> 动态解析（每个节点一次堆分配），聚合里也大量用 <code>String</code> 作键。这是故意不做的调优，见练习 2。</li>
+<li><b>B 与 C 几乎一样快。</b>两个热点阶段已经在 Rust，剩下的 rank 和 serialize 在 Python 里只占 B 端到端的约 5%。“只迁热点”的收益上限就是这样体现的。</li>
+<li><b>内存没有同比下降。</b>Rust 的每条订单有 5 个 <code>String</code>，每个都是一次堆分配加 24 字节头；50 万行时 C 的峰值只比 A 低约 11%。</li>
+<li><b>峰值 RSS 是整个子进程（预热 + 重复）的最大值</b>，不是单次运行的增量；空 Python 进程基线约 15 MB。</li>
+</ul>
+<div class="note"><b>噪声：</b>开跑时机器 load average 是 51 / 80 / 57（10 核，有别的任务并行），所以绝对耗时偏保守。每个变体内部 5 次重复的跨度很窄，但只跑了一轮，没有显著性检验，没有固定频率或隔离核。把比值当量级参考，不要当精确结论。</div>
+
+<h2>5. 迁移工作量与难度复盘</h2>
+<table class="p13-kv">
+<tr><th>变体</th><th>新写代码</th><th>文件</th><th>代理墙钟耗时（约）</th></tr>
+<tr><td>A 纯 Python</td><td>314 行</td><td>7</td><td>约 1.5 分钟（含数据生成器）</td></tr>
+<tr><td>C 全 Rust</td><td>594 行（约为 A 的 1.9 倍）</td><td>9</td><td>约 2.5 分钟写 + 23 s 首次 release 编译</td></tr>
+<tr><td>B 扩展</td><td>新增 py.rs 109 行；复用 C 的 5 个模块（443 行）；改 pipeline.py 约 8 行</td><td>新增 1、修改 1</td><td>约 1 分钟 + 23 s 构建</td></tr>
+</table>
+<div class="note">“耗时”是写代码的 AI 代理的墙钟时间，不是人类工时，不能当团队估算。人类上手 Rust 的学习成本没有被测量。零编译错误也不代表 Rust 容易：数据结构是按借用规则事先选好的（见下）。详情见 <code>EFFORT_LOG.md</code>。</div>
+
+<h3>摩擦点</h3>
+<ul>
+<li><b>聚合借用还是克隆：</b><code>HashMap&lt;&amp;str, Acc&lt;'a&gt;&gt;</code> 让键和去重集合都借用 <code>orders</code> 里的字符串，省掉 50 万次克隆；代价是 <code>Acc</code> 带生命周期，返回前要转成 <code>String</code>。</li>
+<li><b>编译器不知道的不变量：</b>校验已保证字段存在，但取值仍用 <code>unwrap_or</code> 而不是 <code>unwrap</code>，不留 panic 路径。</li>
+<li><b>PyO3：</b><code>py.detach</code> 的闭包要求 <code>Send</code>；<code>Vec</code> 字段的 getter 会克隆。</li>
+</ul>
+<h3>哪些 Python 特性难移植</h3>
+<table>
+<tr><th>Python</th><th>Rust 里的处理</th><th>难点</th></tr>
+<tr><td>运行时解释的 schema（函数表）</td><td><code>enum Rule</code> + <code>match</code></td><td>配置要手写解析；新增规则要改 enum</td></tr>
+<tr><td><code>type(v) is int</code>（刻意排除 bool）</td><td><code>Value::as_i64()</code></td><td>bool、浮点、超 i64 的大整数要逐条对齐成同一错误原因</td></tr>
+<tr><td><code>str.isdigit()</code></td><td><code>is_ascii_digit</code></td><td>Python 接受全角、上标数字，必须加 <code>isascii()</code></td></tr>
+<tr><td><code>str.splitlines()</code></td><td><code>split('\n')</code></td><td><code>splitlines</code> 会按 U+2028 切行，两边都改成按 <code>\n</code></td></tr>
+<tr><td>任意精度 int</td><td><code>i64</code></td><td>金额用整数“分”，超 i64 的输入当类型错误</td></tr>
+<tr><td><code>defaultdict</code> / <code>dict.get(k,0)+1</code></td><td><code>entry().or_insert()</code></td><td>写法更长，但不会漏分支</td></tr>
+<tr><td><code>json.dumps(sort_keys=True)</code></td><td><code>serde_json::Map</code>（默认 BTreeMap）</td><td>不能开 <code>preserve_order</code> feature</td></tr>
+</table>
+
+<h2>6. 经验教训</h2>
+<ol>
+<li><b>先写边角 fixture 和 golden，再对齐。</b>真正花时间的是语义对齐，不是语法。<code>tests/fixtures/edge.jsonl</code> 有 36 行，覆盖 bool、浮点、大整数、全角数字、U+2028、截断行、CRLF、重复键，三个变体一次全部对齐。</li>
+<li><b>热点迁移的边界在数据结构上。</b>B 的收益来自“数据留在 Rust”，不是来自 Rust 代码本身。</li>
+<li><b>别只看“语言快多少倍”。</b>同样是 Rust，动态 <code>Value</code> 解析 + 大量小 <code>String</code> 只拿到约 3 倍。迁移前先问：热点的瓶颈是解释器开销，还是内存分配和字符串处理？</li>
+<li><b>确定性输出是基准的前提。</b>整数金额、固定 tie-break、键排序，让“逐字节相同”成为可自动检查的验收标准。</li>
+<li><b>报告测量条件。</b>机器负载、重复次数、峰值内存口径，都要写进结果旁边。</li>
+</ol>
+
+<h2>7. 小测验</h2>
+<div class="quiz" data-answer="1"><b>变体 B 的 <code>load</code> 为什么返回 <code>Batch</code> 句柄，而不是 <code>list[dict]</code>？</b>
+<button class="btn opt" type="button">A. 因为 PyO3 不能返回 list</button>
+<button class="btn opt" type="button">B. 避免订单在 Python 与 Rust 之间被逐条转换两次，转换开销会吃掉收益</button>
+<button class="btn opt" type="button">C. 因为 Python 的 dict 不能被 Rust 读取</button>
+<div class="qe">解析：PyO3 完全可以返回 list，也能读取 dict，只是每条记录都要创建或提取 Python 对象，成本很高。把数据留在 Rust 内存里，边界上只传句柄和最终的小结果。</div></div>
+
+<div class="quiz" data-answer="2"><b>为什么 Python 校验要写 <code>type(v) is int</code>，而不是 <code>isinstance(v, int)</code>？</b>
+<button class="btn opt" type="button">A. 前者更快</button>
+<button class="btn opt" type="button">B. 前者能接受浮点数</button>
+<button class="btn opt" type="button">C. <code>True</code> 是 <code>int</code> 的子类实例，<code>isinstance(True, int)</code> 为真，而 Rust 的 <code>as_i64()</code> 对 bool 返回 None，必须对齐</button>
+<div class="qe">解析：对齐目标是 Rust 的行为。<code>type(v) is int</code> 排除 bool，与 <code>Value::as_i64()</code> 一致；浮点在两边都被拒绝。</div></div>
+
+<div class="quiz" data-answer="0"><b>实测 B 与 C 的端到端耗时几乎相同，最合理的解释是？</b>
+<button class="btn opt" type="button">A. 两个热点阶段已在 Rust 里，留在 Python 的 rank 和 serialize 只占约 5%</button>
+<button class="btn opt" type="button">B. Python 扩展会自动把所有阶段编译成机器码</button>
+<button class="btn opt" type="button">C. 基准脚本测错了</button>
+<div class="qe">解析：50 万行时 B 的 rank 加 serialize 约 78 ms，占端到端 1.6 s 的约 5%。热点迁完以后，再迁剩下的部分收益有限。</div></div>
+
+<div class="quiz" data-answer="1"><b>读基准结果时，哪一条是错误做法？</b>
+<button class="btn opt" type="button">A. 同时报告机器、系统、Python 与 Rust 版本</button>
+<button class="btn opt" type="button">B. 机器当时负载很高，仍把比值当作精确的普适结论</button>
+<button class="btn opt" type="button">C. 预热后重复多次并报告最小–最大范围</button>
+<div class="qe">解析：负载高时绝对值受影响，只跑一轮也没有显著性检验，比值只能当量级参考。</div></div>
+
+<h2>8. 练习</h2>
+<details class="exercise"><summary>练习 1：新增一个校验规则类型 <code>length</code>，三个变体保持一致</summary>
+<p>在 <code>config.json</code> 的 schema 里给 <code>sku</code> 再加一条规则：类型 <code>length</code>，参数 <code>len</code> 为 8。要求：Python 加一个检查函数并登记到 <code>CHECKERS</code>，Rust 加 <code>Rule::Length</code> 分支；在 <code>edge.jsonl</code> 里加两行（<code>SKU-0001</code> 通过，<code>SKU-12345</code> 得到 <code>format:sku</code>）；重新生成 golden 并人工核对；<code>pytest</code> 与 <code>cargo test</code> 全绿。</p>
+<details><summary>参考答案</summary>
+<pre><code>// Rust：Rule 增加 Length，validate.rs 的 check 里新增
+Rule::Length { len } =&gt; match v.as_str() {
+    None =&gt; Some("type"),
+    Some(s) if s.chars().count() == *len =&gt; None,   // 按字符数，不是字节数
+    Some(_) =&gt; Some("format"),
+},
+
+# Python：
+def _length(v, r):
+    if type(v) is not str:
+        return "type"
+    return None if len(v) == r["len"] else "format"   # len(str) 按码点计数</code></pre>
+<p>关键点：Python 的 <code>len</code> 数码点，Rust 的 <code>str::len</code> 数字节，必须用 <code>chars().count()</code>。本例 sku 受前缀规则约束，通常是 ASCII，两者碰巧相同；换成不受前缀约束的字段就会分歧。注意 <code>Config::from_json</code> 也要认识新类型，否则会报 <code>unknown rule type</code>。</p></details>
+</details>
+
+<details class="exercise"><summary>练习 2：把 Rust 的 load 改成类型化反序列化，重跑基准</summary>
+<p>用 <code>serde</code> 的 <code>Deserialize</code> 定义订单结构体（<code>tags</code>、<code>meta</code> 用可选字段），代替 <code>serde_json::Value</code>。要求：输出仍与 golden 逐字节一致（注意错误原因要与现在一致）；用 <code>run_bench.py</code> 重跑并报告 load 阶段的变化，同时写出测量条件。不要先预测数字，跑完再写结论。</p>
+<details><summary>参考答案</summary>
+<p>思路：先反序列化成 <code>Value</code> 只在失败时用来给出原因（快路径用结构体，失败回退到现有的 <code>validate</code>），这样错误原因与现在完全一致，同时大多数合法行不再为每个 JSON 节点分配。要注意 <code>qty</code> 为 bool/浮点/大整数时，结构体反序列化会失败，回退路径必须给出 <code>type:qty</code>。结论要以你机器上的实测为准，并报告 load 阶段与端到端各自的变化。</p></details>
+</details>
+
+<h2>9. 小结</h2>
+<ul>
+<li>多阶段管道里，只迁 load 与 join_aggregate 的变体 B 与全 Rust 的变体 C 几乎一样快（本机 50 万行：1.64 s 对 1.61 s，A 为 5.10 s）。</li>
+<li>本实验的 Rust 没有调优，加速约 3.1–3.6 倍；内存只低约 11%（50 万行，C 对 A）。数字只在本机、当时的负载下成立。</li>
+<li>成本在语义对齐与边界设计：先写边角 fixture 与 golden，数据留在 Rust 内存里。</li>
+</ul>
+<p>下一步：回到 <a href="08-practice-migration-strategy.html">08 迁移策略</a>，用本页的实测数据与工作量记录重新填一遍“该不该迁”的决策清单。</p>
+</main>
+<script src="assets/common.js"></script>
+<script>
+const P13_DATA = {"meta":{"date":"2026-12-11 08:53:43 +0800","machine":"Apple M1 Pro, arm64, 10 cores","os":"Darwin 26.7.3","python":"3.13.5","rustc":"rustc 1.100.1 (20ddd0171 2026-11-25)","build":"cargo build --release / maturin build --release; opt-level=3, lto=true, codegen-units=1","warmup":1,"repeats":5,"python_baseline_rss_mb":14.90944,"loadavg_at_start":[51.53759765625,80.41650390625,56.884765625]},"sizes":[{"n":10000,"input_mb":1.935231,"variants":{"a":{"total_median_s":0.08229400000709575,"total_min_s":0.08190887499949895,"total_max_s":0.08422945899656042,"stage_median_s":{"load":0.06993212499946821,"join_aggregate":0.010483291989658028,"rank":0.00022658301168121397,"serialize":0.0016370840021409094},"throughput_lines_per_s":121515.54182732345,"peak_rss_mb":33.816576,"repeats":5},"b":{"total_median_s":0.02387737500248477,"total_min_s":0.023327832997892983,"total_max_s":0.02620116699836217,"stage_median_s":{"load":0.01825762500811834,"join_aggregate":0.003333417000249028,"rank":0.00017720799951348454,"serialize":0.0015114169946173206},"throughput_lines_per_s":418806.5061154906,"peak_rss_mb":28.09856,"repeats":5},"c":{"total_median_s":0.022771541000000003,"total_min_s":0.022625042,"total_max_s":0.02318675,"stage_median_s":{"load":0.01840525,"join_aggregate":0.003236292,"rank":9.125e-06,"serialize":0.001151208},"throughput_lines_per_s":439144.6323285718,"peak_rss_mb":13.43488,"repeats":5}},"lines":10000,"output_mb":0.092818,"outputs_identical":true},{"n":100000,"input_mb":19.348654,"variants":{"a":{"total_median_s":0.8712048330053221,"total_min_s":0.8601606669981265,"total_max_s":0.8794315830018604,"stage_median_s":{"load":0.7078294579987414,"join_aggregate":0.14433962499606423,"rank":0.002881624997826293,"serialize":0.012149124988354743},"throughput_lines_per_s":114783.5689283752,"peak_rss_mb":144.75264,"repeats":5},"b":{"total_median_s":0.2501564580015838,"total_min_s":0.2427372920064954,"total_max_s":0.2645702500012703,"stage_median_s":{"load":0.19059549999656156,"join_aggregate":0.0466003330075182,"rank":0.00208116699650418,"serialize":0.010920500004431233},"throughput_lines_per_s":399749.8237657605,"peak_rss_mb":150.028288,"repeats":5},"c":{"total_median_s":0.24477374999999998,"total_min_s":0.240794666,"total_max_s":0.24585912499999998,"stage_median_s":{"load":0.19022825,"join_aggregate":0.045975792,"rank":9.45e-05,"serialize":0.008217208},"throughput_lines_per_s":408540.53998845874,"peak_rss_mb":131.694592,"repeats":5}},"lines":100000,"output_mb":0.924512,"outputs_identical":true},{"n":500000,"input_mb":96.742808,"variants":{"a":{"total_median_s":5.104233334001037,"total_min_s":4.853933584003244,"total_max_s":5.234416250008508,"stage_median_s":{"load":3.800751583999954,"join_aggregate":1.1408760420017643,"rank":0.07454995800799225,"serialize":0.07258325000293553},"throughput_lines_per_s":97957.90421047753,"peak_rss_mb":620.920832,"repeats":5},"b":{"total_median_s":1.6362627920025261,"total_min_s":1.5676992090011481,"total_max_s":1.8009942080097971,"stage_median_s":{"load":1.1127744580007857,"join_aggregate":0.4493659580039093,"rank":0.015238084000884555,"serialize":0.06309566600248218},"throughput_lines_per_s":305574.38722179784,"peak_rss_mb":517.357568,"repeats":5},"c":{"total_median_s":1.6054495,"total_min_s":1.5596905,"total_max_s":1.666429083,"stage_median_s":{"load":1.07575025,"join_aggregate":0.455999,"rank":0.000727541,"serialize":0.049149583},"throughput_lines_per_s":311439.2573544045,"peak_rss_mb":553.730048,"repeats":5}},"lines":500000,"output_mb":4.638987,"outputs_identical":true}]};
+(function () {
+  const NS = 'http://www.w3.org/2000/svg';
+  const V = ['a', 'b', 'c'];
+  const NAME = { a: 'A 纯 Python', b: 'B Python+Rust', c: 'C 纯 Rust' };
+  const COL = { a: 'var(--warn)', b: 'var(--vio)', c: 'var(--ok)' };
+  const STAGES = ['load', 'join_aggregate', 'rank', 'serialize'];
+  const SCOL = ['var(--acc)', 'var(--vio)', 'var(--ok)', 'var(--bad)'];
+  const D = P13_DATA;
+  let cur = D.sizes.length - 1;
+
+  function el(tag, attrs, text) {
+    const e = document.createElementNS(NS, tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function fmt(x, d) { return x.toLocaleString('en-US', { maximumFractionDigits: d == null ? 0 : d }); }
+  function svg(w, h) { return el('svg', { viewBox: '0 0 ' + w + ' ' + h, width: w, height: h, role: 'img' }); }
+
+  // 通用横向条形图：rows = [{label, value, color, lo, hi, text}]
+  function hbars(host, rows, unit) {
+    host.textContent = '';
+    const W = 640, rowH = 30, L = 150, R = 170, H = rows.length * rowH + 16;
+    const s = svg(W, H);
+    const max = Math.max.apply(null, rows.map(r => r.hi != null ? r.hi : r.value));
+    const sc = v => (W - L - R) * v / max;
+    s.appendChild(el('line', { x1: L, y1: 4, x2: L, y2: H - 8, class: 'p13-ax' }));
+    rows.forEach((r, i) => {
+      const y = 8 + i * rowH;
+      s.appendChild(el('text', { x: L - 8, y: y + 14, 'text-anchor': 'end' }, r.label));
+      s.appendChild(el('rect', { x: L, y: y + 2, width: Math.max(1, sc(r.value)), height: 18, fill: r.color, rx: 2 }));
+      if (r.lo != null) {
+        s.appendChild(el('line', { x1: L + sc(r.lo), x2: L + sc(r.hi), y1: y + 11, y2: y + 11, stroke: 'var(--fg)', 'stroke-width': 2 }));
+      }
+      s.appendChild(el('text', { x: L + sc(r.hi != null ? r.hi : r.value) + 8, y: y + 15 }, r.text));
+    });
+    host.appendChild(s);
+  }
+
+  // 分组竖向条形图：groups = [{label, items:[{value,color,text}]}]
+  function gbars(host, groups, unit) {
+    host.textContent = '';
+    const W = 640, H = 240, T = 24, B = 40, L = 10;
+    const s = svg(W, H);
+    const max = Math.max.apply(null, groups.map(g => Math.max.apply(null, g.items.map(i => i.value))));
+    const gw = (W - L) / groups.length, bw = gw / 5;
+    groups.forEach((g, gi) => {
+      g.items.forEach((it, ii) => {
+        const h = (H - T - B) * it.value / max;
+        const x = L + gi * gw + gw * 0.12 + ii * (bw + 6);
+        s.appendChild(el('rect', { x: x, y: H - B - h, width: bw, height: Math.max(1, h), fill: it.color, rx: 2 }));
+        s.appendChild(el('text', { x: x + bw / 2, y: H - B - h - 5, 'text-anchor': 'middle' }, it.text));
+      });
+      s.appendChild(el('text', { x: L + gi * gw + gw / 2 - 10, y: H - 14, 'text-anchor': 'middle' }, g.label));
+    });
+    s.appendChild(el('line', { x1: L, y1: H - B, x2: W, y2: H - B, class: 'p13-ax' }));
+    host.appendChild(s);
+    if (unit) host.appendChild(Object.assign(document.createElement('div'), { className: 'mut', textContent: unit }));
+  }
+
+  function stacked(host, entry) {
+    host.textContent = '';
+    const W = 640, rowH = 34, L = 150, R = 90, H = 3 * rowH + 16;
+    const s = svg(W, H);
+    const totals = V.map(v => STAGES.reduce((a, k) => a + entry.variants[v].stage_median_s[k] * 1000, 0));
+    const max = Math.max.apply(null, totals);
+    const sc = v => (W - L - R) * v / max;
+    s.appendChild(el('line', { x1: L, y1: 4, x2: L, y2: H - 8, class: 'p13-ax' }));
+    V.forEach((v, i) => {
+      const y = 8 + i * rowH;
+      s.appendChild(el('text', { x: L - 8, y: y + 16, 'text-anchor': 'end' }, NAME[v]));
+      let x = L;
+      STAGES.forEach((k, ki) => {
+        const ms = entry.variants[v].stage_median_s[k] * 1000;
+        const w = sc(ms);
+        const r = el('rect', { x: x, y: y + 2, width: Math.max(0.5, w), height: 22, fill: SCOL[ki] });
+        r.appendChild(el('title', {}, k + ': ' + fmt(ms, 1) + ' ms'));
+        s.appendChild(r);
+        x += w;
+      });
+      s.appendChild(el('text', { x: x + 8, y: y + 18 }, fmt(totals[i], 0) + ' ms'));
+    });
+    host.appendChild(s);
+  }
+
+  function render() {
+    const e = D.sizes[cur];
+    const tot = v => e.variants[v];
+    hbars(document.getElementById('p13-c1'), V.map(v => ({
+      label: NAME[v], value: tot(v).total_median_s * 1000, lo: tot(v).total_min_s * 1000, hi: tot(v).total_max_s * 1000,
+      color: COL[v], text: fmt(tot(v).total_median_s * 1000, 0) + ' ms，相对 A ' + fmt(tot('a').total_median_s / tot(v).total_median_s, 2) + 'x'
+    })));
+    stacked(document.getElementById('p13-c2'), e);
+    gbars(document.getElementById('p13-c3'), D.sizes.map(s => ({
+      label: fmt(s.n) + ' 行', items: V.map(v => ({ value: s.variants[v].throughput_lines_per_s, color: COL[v], text: fmt(s.variants[v].throughput_lines_per_s / 1000, 0) + 'k' }))
+    })), '单位：千行/秒（k）');
+    gbars(document.getElementById('p13-c4'), D.sizes.map(s => ({
+      label: fmt(s.n) + ' 行', items: V.map(v => ({ value: s.variants[v].peak_rss_mb, color: COL[v], text: fmt(s.variants[v].peak_rss_mb, 0) }))
+    })), '单位：MB；含解释器，空 Python 进程基线 ' + fmt(D.meta.python_baseline_rss_mb, 1) + ' MB');
+    // 明细表
+    let h = '<table><tr><th>规模</th><th>变体</th><th>中位数 s</th><th>最小–最大 s</th><th>吞吐 行/s</th><th>RSS MB</th></tr>';
+    D.sizes.forEach(s => V.forEach(v => {
+      const d = s.variants[v];
+      h += '<tr><td>' + fmt(s.n) + '</td><td>' + NAME[v] + '</td><td>' + d.total_median_s.toFixed(3) + '</td><td>' +
+        d.total_min_s.toFixed(3) + '–' + d.total_max_s.toFixed(3) + '</td><td>' + fmt(d.throughput_lines_per_s) + '</td><td>' + fmt(d.peak_rss_mb) + '</td></tr>';
+    }));
+    document.getElementById('p13-table').innerHTML = h + '</table>';
+  }
+
+  const m = D.meta;
+  document.getElementById('p13-env').innerHTML = '<b>测量条件：</b>' + m.date + '；' + m.machine + '；' + m.os + '；Python ' + m.python + '；' + m.rustc +
+    '；release 构建（opt-level 3、lto、codegen-units 1）；每个变体每个规模在独立子进程内预热 ' + m.warmup + ' 次、计时 ' + m.repeats +
+    ' 次，取中位数；峰值内存取子进程 ru_maxrss。开跑时 load average：' + m.loadavg_at_start.map(x => x.toFixed(0)).join(' / ') + '。';
+
+  const host = document.getElementById('p13-sizes');
+  D.sizes.forEach((s, i) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'btn' + (i === cur ? ' on' : '');
+    b.textContent = fmt(s.n) + ' 行（' + s.input_mb.toFixed(0) + ' MB）';
+    host.appendChild(b);
+  });
+  const btns = [].slice.call(host.querySelectorAll('button'));
+  seg(btns, b => { cur = btns.indexOf(b); render(); });
+  render();
+})();
+</script>
+</body></html>

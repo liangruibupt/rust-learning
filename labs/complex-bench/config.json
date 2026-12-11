@@ -1,0 +1,14 @@
+{
+  "schema": [
+    {"field": "id", "type": "prefixed", "prefix": "o-", "min_digits": 6},
+    {"field": "customer", "type": "prefixed", "prefix": "c", "min_digits": 1},
+    {"field": "sku", "type": "prefixed", "prefix": "SKU-", "min_digits": 4},
+    {"field": "qty", "type": "int", "min": 1, "max": 1000},
+    {"field": "price_cents", "type": "int", "min": 1, "max": 10000000},
+    {"field": "ts", "type": "timestamp"},
+    {"field": "country", "type": "enum", "values": ["CN", "US", "DE", "JP", "BR", "IN", "GB", "FR"]}
+  ],
+  "max_tags": 8,
+  "channels": ["web", "app", "store", "partner"],
+  "weights": {"revenue": 1, "orders": 1000, "skus": 5000}
+}

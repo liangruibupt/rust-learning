@@ -1,0 +1,173 @@
+{
+ "meta": {
+  "date": "2026-12-11 08:53:43 +0800",
+  "machine": "Apple M1 Pro, arm64, 10 cores",
+  "os": "Darwin 26.7.3",
+  "python": "3.13.5",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "build": "cargo build --release / maturin build --release; opt-level=3, lto=true, codegen-units=1",
+  "warmup": 1,
+  "repeats": 5,
+  "python_baseline_rss_mb": 14.90944,
+  "loadavg_at_start": [
+   51.53759765625,
+   80.41650390625,
+   56.884765625
+  ]
+ },
+ "sizes": [
+  {
+   "n": 10000,
+   "input_mb": 1.935231,
+   "variants": {
+    "a": {
+     "total_median_s": 0.08229400000709575,
+     "total_min_s": 0.08190887499949895,
+     "total_max_s": 0.08422945899656042,
+     "stage_median_s": {
+      "load": 0.06993212499946821,
+      "join_aggregate": 0.010483291989658028,
+      "rank": 0.00022658301168121397,
+      "serialize": 0.0016370840021409094
+     },
+     "throughput_lines_per_s": 121515.54182732345,
+     "peak_rss_mb": 33.816576,
+     "repeats": 5
+    },
+    "b": {
+     "total_median_s": 0.02387737500248477,
+     "total_min_s": 0.023327832997892983,
+     "total_max_s": 0.02620116699836217,
+     "stage_median_s": {
+      "load": 0.01825762500811834,
+      "join_aggregate": 0.003333417000249028,
+      "rank": 0.00017720799951348454,
+      "serialize": 0.0015114169946173206
+     },
+     "throughput_lines_per_s": 418806.5061154906,
+     "peak_rss_mb": 28.09856,
+     "repeats": 5
+    },
+    "c": {
+     "total_median_s": 0.022771541000000003,
+     "total_min_s": 0.022625042,
+     "total_max_s": 0.02318675,
+     "stage_median_s": {
+      "load": 0.01840525,
+      "join_aggregate": 0.003236292,
+      "rank": 9.125e-06,
+      "serialize": 0.001151208
+     },
+     "throughput_lines_per_s": 439144.6323285718,
+     "peak_rss_mb": 13.43488,
+     "repeats": 5
+    }
+   },
+   "lines": 10000,
+   "output_mb": 0.092818,
+   "outputs_identical": true
+  },
+  {
+   "n": 100000,
+   "input_mb": 19.348654,
+   "variants": {
+    "a": {
+     "total_median_s": 0.8712048330053221,
+     "total_min_s": 0.8601606669981265,
+     "total_max_s": 0.8794315830018604,
+     "stage_median_s": {
+      "load": 0.7078294579987414,
+      "join_aggregate": 0.14433962499606423,
+      "rank": 0.002881624997826293,
+      "serialize": 0.012149124988354743
+     },
+     "throughput_lines_per_s": 114783.5689283752,
+     "peak_rss_mb": 144.75264,
+     "repeats": 5
+    },
+    "b": {
+     "total_median_s": 0.2501564580015838,
+     "total_min_s": 0.2427372920064954,
+     "total_max_s": 0.2645702500012703,
+     "stage_median_s": {
+      "load": 0.19059549999656156,
+      "join_aggregate": 0.0466003330075182,
+      "rank": 0.00208116699650418,
+      "serialize": 0.010920500004431233
+     },
+     "throughput_lines_per_s": 399749.8237657605,
+     "peak_rss_mb": 150.028288,
+     "repeats": 5
+    },
+    "c": {
+     "total_median_s": 0.24477374999999998,
+     "total_min_s": 0.240794666,
+     "total_max_s": 0.24585912499999998,
+     "stage_median_s": {
+      "load": 0.19022825,
+      "join_aggregate": 0.045975792,
+      "rank": 9.45e-05,
+      "serialize": 0.008217208
+     },
+     "throughput_lines_per_s": 408540.53998845874,
+     "peak_rss_mb": 131.694592,
+     "repeats": 5
+    }
+   },
+   "lines": 100000,
+   "output_mb": 0.924512,
+   "outputs_identical": true
+  },
+  {
+   "n": 500000,
+   "input_mb": 96.742808,
+   "variants": {
+    "a": {
+     "total_median_s": 5.104233334001037,
+     "total_min_s": 4.853933584003244,
+     "total_max_s": 5.234416250008508,
+     "stage_median_s": {
+      "load": 3.800751583999954,
+      "join_aggregate": 1.1408760420017643,
+      "rank": 0.07454995800799225,
+      "serialize": 0.07258325000293553
+     },
+     "throughput_lines_per_s": 97957.90421047753,
+     "peak_rss_mb": 620.920832,
+     "repeats": 5
+    },
+    "b": {
+     "total_median_s": 1.6362627920025261,
+     "total_min_s": 1.5676992090011481,
+     "total_max_s": 1.8009942080097971,
+     "stage_median_s": {
+      "load": 1.1127744580007857,
+      "join_aggregate": 0.4493659580039093,
+      "rank": 0.015238084000884555,
+      "serialize": 0.06309566600248218
+     },
+     "throughput_lines_per_s": 305574.38722179784,
+     "peak_rss_mb": 517.357568,
+     "repeats": 5
+    },
+    "c": {
+     "total_median_s": 1.6054495,
+     "total_min_s": 1.5596905,
+     "total_max_s": 1.666429083,
+     "stage_median_s": {
+      "load": 1.07575025,
+      "join_aggregate": 0.455999,
+      "rank": 0.000727541,
+      "serialize": 0.049149583
+     },
+     "throughput_lines_per_s": 311439.2573544045,
+     "peak_rss_mb": 553.730048,
+     "repeats": 5
+    }
+   },
+   "lines": 500000,
+   "output_mb": 4.638987,
+   "outputs_identical": true
+  }
+ ]
+}

@@ -1,0 +1,26 @@
+[package]
+name = "cbcore"
+version = "0.1.0"
+edition = "2021"
+description = "complex-bench: 订单数据管道的 Rust 实现（变体 B 的扩展 + 变体 C 的完整程序）"
+
+[lib]
+name = "cbcore"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "cbench_rs"
+path = "src/bin/cbench_rs.rs"
+
+[features]
+# 只有构建 Python 扩展时才启用；cargo test / 变体 C 不需要链接 libpython
+python = ["dep:pyo3"]
+
+[dependencies]
+serde_json = "1"
+pyo3 = { version = "0.29.0", optional = true }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

@@ -1,0 +1,7 @@
+data/
+rust/target/
+.cargo-target/
+results/raw/
+*.so
+__pycache__/
+.pytest_cache/
