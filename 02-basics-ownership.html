@@ -91,7 +91,7 @@ fn main() {
 
 <h2>3. 借用：&amp;T 与 &amp;mut T</h2>
 <p>不想转移所有权时，传引用。<code>&amp;T</code> 是共享（只读）借用，<code>&amp;mut T</code> 是独占（可写）借用。</p>
-<pre><code>fn len(s: &amp;String) -> usize {
+<pre><code>fn len(s: &amp;str) -> usize {
     s.len()
 }
 
@@ -101,12 +101,13 @@ fn push_world(s: &amp;mut String) {
 
 fn main() {
     let mut s = String::from("hello");
-    println!("{}", len(&amp;s));   // 5，只读借用，s 仍归 main
+    println!("{}", len(&amp;s));   // 5，只读借用，s 仍归 main（&amp;String 自动转成 &amp;str）
     push_world(&amp;mut s);        // 可写借用，要求 s 本身是 mut
     println!("{s}");           // hello world
 }</code></pre>
+<div class="note"><code>&amp;str</code> 是字符串切片：对一段文本的只读借用，字符串字面量 <code>"hi"</code> 就是 <code>&amp;str</code>。函数参数写 <code>&amp;str</code> 比 <code>&amp;String</code> 更通用（<code>&amp;String</code> 可自动转换），clippy 也会提示这一点（<code>ptr_arg</code>）。</div>
 <div class="card"><b>借用规则：同一时刻，要么有任意多个 <code>&amp;T</code>，要么只有一个 <code>&amp;mut T</code>；引用不能比被引用的值活得更久。</b></div>
-<p><b>为什么？</b>如果一边有人在读，另一边有人在写，读者可能看到写了一半的状态；<code>Vec</code> 扩容会搬走底层内存，旧的引用就悬空了。这与多线程数据竞争（data race）的条件是同一个：多个别名 + 至少一个写 + 无同步。Rust 在编译期禁止“别名 + 可变”同时存在，一并消除这两类问题。</p>
+<p><b>为什么？</b>如果一边有人在读，另一边有人在写，读者可能看到写了一半的状态；<code>Vec</code> 扩容会搬走底层内存，旧的引用就悬空了。这与多线程数据竞争（data race）的条件是同一个：多个别名 + 至少一个写 + 无同步。Rust 在编译期默认禁止“别名 + 可变”同时存在，一并消除这两类问题。需要“共享且可变”时，有 <code>Cell</code>/<code>RefCell</code>/<code>Mutex</code> 等内部可变性工具，把检查推迟到运行时或用锁保证，详见第 6 页。</p>
 
 <h3>试一试：借用检查模拟器</h3>
 <p>下面模拟对变量 <code>v</code> 依次申请借用，观察何时冲突。（这是简化模型，只演示规则；真实编译器还会做非词法生命周期分析，借用在最后一次使用后就结束。）</p>
@@ -240,7 +241,7 @@ fn main() {
     println!("{}", count(v));
 }</code></pre>
 <details><summary>参考答案</summary>
-<p>问题有两处：<code>r</code> 的只读借用和 <code>push</code> 冲突（E0502）；<code>count</code> 取走所有权后 <code>v</code> 不能再用，但这里是最后一次使用，本身没问题。把 <code>count</code> 改为借用更惯用。</p>
+<p>编译错误只有一处：<code>r</code> 的只读借用与 <code>push</code> 冲突（E0502），调整顺序即可。<code>count</code> 取走所有权后 <code>v</code> 不能再用，但那已是最后一次使用，所以不是错误；把 <code>count</code> 改为借用只是可选的惯用写法改进。</p>
 <pre><code>fn count(v: &amp;[i32]) -> usize {
     v.len()
 }

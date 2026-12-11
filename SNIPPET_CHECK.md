@@ -18,7 +18,7 @@
 | 02 | #4 `fn main() {` | 编译通过并运行，输出与页内注释一致 | 无 |
 | 02 | #5 `fn consume(s: String) {` | 编译通过并运行，输出与页内注释一致 | 无 |
 | 02 | #6 `fn main() {` | 编译通过并运行，输出与页内注释一致 | 无 |
-| 02 | #7 `fn len(s: &String) -> usize {` | 编译通过并运行，输出与页内注释一致 | 无 |
+| 02 | #7 `fn len(s: &str) -> usize {` | 编译通过并运行（review-A 后改为 &str，复编译确认） | 无 |
 | 02 | #8 `fn main() {` | 按预期编译失败：E0502 如页面所述 | 页内加“故意无法编译”标记 |
 | 02 | #9 `fn main() {` | 编译通过并运行，输出与页内注释一致 | 无 |
 | 02 | #10 `fn main() {` | 按预期编译失败：E0499 如页面所述 | 同上 |
@@ -73,13 +73,13 @@
 | 06 | #1 `import java.util.List;` | 跳过：非 Rust 代码（java） | 无 |
 | 06 | #2 `import math` | 跳过：非 Rust 代码（python） | 无 |
 | 06 | #3 `use std::f64::consts::PI;` | 编译通过并运行，输出与页内注释一致 | 无 |
-| 06 | #4 `trait Animal {` | 编译通过并运行，输出与页内注释一致 | 无 |
+| 06 | #4 `trait Animal {` | 方法改名 `duplicate` 后重新编译通过并运行，输出与页内注释一致 | review-A #16 |
 | 06 | #5 `use std::cell::RefCell;` | 编译通过并运行，输出与页内注释一致 | 无 |
 | 06 | #6 `import java.util.List;` | 跳过：非 Rust 代码（java） | 无 |
 | 06 | #7 `from itertools import islice` | 跳过：非 Rust 代码（python） | 无 |
 | 06 | #8 `fn main() {` | 编译通过并运行，输出与页内注释一致 | 无 |
 | 06 | #9 `fn main() {` | 编译通过并运行，输出与页内注释一致 | 无 |
-| 06 | #10 `struct Fib { a: u64, b: u64 }` | 编译通过并运行，输出与页内注释一致 | 无 |
+| 06 | #10 `struct Fib { a: Option<u64>, b: Option<u64> }` | 重写后编译通过并运行（edition 2021），输出与页内注释一致；完整迭代产出 94 项，末项 F(93)，修复原先少一项的问题 | review-A #15：改用 Option 状态 |
 | 06 | #11 `use std::collections::HashMap;` | 编译通过并运行，输出与页内注释一致 | 无 |
 | 06 | #12 `// JDK 16+ 的 record 自动生成构造器、equals、hashC` | 跳过：非 Rust 代码（java） | 无 |
 | 06 | #13 `from dataclasses import dataclass` | 跳过：非 Rust 代码（python） | 无 |

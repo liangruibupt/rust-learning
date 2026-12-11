@@ -177,6 +177,7 @@ fn main() {
 <div class="note">对 trait 的要求在调用处检查：<code>largest(&amp;[Point::new(0.0,0.0)])</code> 会编译失败，因为 <code>Point</code> 没有实现 <code>PartialOrd</code>。动态分发（<code>dyn Trait</code>）见第 06 页。</div>
 
 <h2>4. Option：用类型取代 null</h2>
+<div class="note"><b>闭包速览：</b><code>|s| s.len()</code> 是闭包（匿名函数，类似 Java 的 lambda、Python 的 <code>lambda</code>），竖线之间是参数，后面是函数体，参数类型通常可推断。<code>move</code> 关键字会让闭包拿走它用到的变量的所有权（第 5 页的线程里会用到）。</div>
 <p>Rust 没有 null。“可能没有值”用标准库的 <code>Option&lt;T&gt;</code> 表示，它是 enum：<code>Some(T)</code> 或 <code>None</code>。编译器强迫你处理 <code>None</code>，所以没有 <code>NullPointerException</code> 和 <code>AttributeError: 'NoneType'</code>。</p>
 <pre><code>fn find_user(id: u32) -> Option&lt;&amp;'static str&gt; {
     match id {
@@ -240,7 +241,7 @@ fn main() {
 
 <h3>自定义错误：thiserror 与 anyhow</h3>
 <p>这两个是第三方 crate（用 <code>cargo add thiserror anyhow</code> 添加）。经验法则：<b>写库用 thiserror 定义具体错误类型，写应用/二进制用 anyhow 汇总错误并加上下文</b>。</p>
-<pre><code>// Cargo.toml: thiserror = "1"
+<pre><code>// Cargo.toml: thiserror = "1"（版本以 crates.io 当前版本为准；2.x 的用法相同）
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -331,10 +332,10 @@ fn main() {
 <div class="qe">解析：B 正确。A、C 是预期内的运行时失败，应让调用方决定如何恢复；B 是 bug，继续运行没有意义。</div></div>
 
 <h2>9. 练习</h2>
-<details class="exercise"><summary>练习：用 enum 建模并实现 area，再写一个返回 Result 的解析函数</summary>
+<details class="exercise"><summary>练习：用 enum 建模命令 Cmd，实现 eval，再写一个返回 Result 的解析函数 parse_cmd</summary>
 <p>1) 定义 <code>enum Cmd { Add(i32, i32), Neg(i32), Quit }</code> 与 <code>fn eval(c: &amp;Cmd) -&gt; Option&lt;i32&gt;</code>（<code>Quit</code> 返回 <code>None</code>）。<br>
 2) 写 <code>fn parse_cmd(s: &amp;str) -&gt; Result&lt;Cmd, String&gt;</code>，支持 <code>"add 1 2"</code>、<code>"neg 5"</code>、<code>"quit"</code>，其他输入返回带说明的 <code>Err</code>。验收：<code>eval(&amp;parse_cmd("add 1 2").unwrap())</code> 为 <code>Some(3)</code>，<code>parse_cmd("add 1")</code> 为 <code>Err</code>。</p>
-<details><summary>参考答案</summary>
+<details><summary>参考答案（进阶：用到 Vec、闭包和切片模式匹配，学完第 4 节与第 5 页后再看也可以）</summary>
 <pre><code>#[derive(Debug)]
 enum Cmd {
     Add(i32, i32),

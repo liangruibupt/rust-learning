@@ -57,7 +57,7 @@ rustup component add rustfmt clippy   # 默认 profile 通常已包含，缺则�
 </table>
 
 <h2>4. 用 cargo 新建、运行、测试</h2>
-<pre><code>cargo new hello-rust      # 新建二进制项目，并初始化 git
+<pre><code>cargo new hello-rust --edition 2021   # 新建二进制项目，并初始化 git；本课程用 2021
 cd hello-rust
 cargo run                 # 编译并运行（debug 模式）
 cargo test                # 运行测试
@@ -79,6 +79,7 @@ edition = "2021"      # 语言版本（edition），本课程统一使用 2021
 [dependencies]
 # 添加依赖：cargo add rand ，或手写 rand = "0.8"
 # "0.8" 表示兼容 0.8.x 的最新版（语义化版本）</code></pre>
+<div class="note"><b>edition 提示：</b>较新的 cargo（如 1.85 起）运行 <code>cargo new</code> 默认写入 <code>edition = "2024"</code>，而本课程按 2021 编写（例如第 7 页的 <code>extern "C"</code> 块在 2024 下需要写成 <code>unsafe extern</code>）。请像上面那样加 <code>--edition 2021</code>，或新建后手动把 <code>Cargo.toml</code> 里的 edition 改成 <code>"2021"</code>。</div>
 <div class="tip"><code>cargo new</code> 之后 <code>cargo run</code> 第一次会创建 <code>target/</code> 目录存放构建产物，它应该写进 <code>.gitignore</code>（cargo new 已自动处理）。</div>
 
 <h3>Hello World 与变量</h3>
@@ -150,7 +151,7 @@ cargo test
 <tr><td>锁文件</td><td>（Gradle lockfile，可选）</td><td>pip-tools / poetry.lock</td><td>Cargo.lock（自动生成）</td></tr>
 <tr><td>仓库</td><td>Maven Central</td><td>PyPI</td><td>crates.io</td></tr>
 <tr><td>依赖隔离</td><td>按项目</td><td>需要 venv</td><td>按项目，天然隔离</td></tr>
-<tr><td>产物</td><td>jar（需 JVM）</td><td>源码 / wheel（需解释器）</td><td>原生可执行文件</td></tr>
+<tr><td>产物</td><td>jar（需 JVM）</td><td>源码 / wheel（需解释器）</td><td>原生可执行文件（Rust 标准库静态链接，Linux glibc 目标默认动态链接 libc；用 musl target 可完全静态）</td></tr>
 </table>
 
 <h2>6. 小测验</h2>
@@ -171,8 +172,9 @@ cargo test
 <div class="qe">解析：A 正确。<code>cargo install</code> 是把一个 crate 安装为本机命令行工具；<code>rustup</code> 管理工具链，不负责运行你的项目。</div></div>
 
 <h2>7. 练习</h2>
+<div class="note">先看一个预备知识：<code>&amp;str</code> 是对一段文本的只读借用（字符串字面量就是 <code>&amp;str</code>），<code>String</code> 是拥有所有权、可增长的字符串；<code>format!</code> 与 <code>println!</code> 用法相同，但返回 <code>String</code> 而不是打印。第 2 页会详细讲所有权。</div>
 <details class="exercise"><summary>练习：新建项目并加一个带测试的函数</summary>
-<p>用 <code>cargo new greet</code> 新建项目。写函数 <code>fn greet(name: &amp;str) -&gt; String</code>，返回 <code>"你好，{name}"</code>；在 <code>main</code> 里打印 <code>greet("Rust")</code>；再写一个测试断言结果。验收：<code>cargo run</code> 输出 <code>你好，Rust</code>，<code>cargo test</code> 通过，<code>cargo clippy</code> 无警告。</p>
+<p>用 <code>cargo new greet --edition 2021</code> 新建项目。写函数 <code>fn greet(name: &amp;str) -&gt; String</code>，返回 <code>"你好，{name}"</code>；在 <code>main</code> 里打印 <code>greet("Rust")</code>；再写一个测试断言结果。验收：<code>cargo run</code> 输出 <code>你好，Rust</code>，<code>cargo test</code> 通过，<code>cargo clippy</code> 无警告。</p>
 <details><summary>参考答案</summary>
 <pre><code>fn greet(name: &amp;str) -> String {
     format!("你好，{name}")
