@@ -58,4 +58,22 @@ details summary{cursor:pointer;font-weight:600}
 details.exercise{border-left:3px solid var(--acc)}
 .pill{font-weight:600;color:var(--acc)}
 .todo{color:var(--warn)}
+header.topbar{display:none}
+.tw{overflow-x:auto;max-width:100%;margin:8px 0}.tw table{margin:0}
+@media(max-width:900px){
+  header.topbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;position:sticky;top:0;z-index:10;background:var(--panel);border-bottom:1px solid var(--line);padding:8px 12px}
+  .topbar .menu-btn{background:var(--panel2);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:6px 12px;font:inherit;font-size:14px;cursor:pointer}
+  .topbar .menu-btn:focus-visible,.topbar a:focus-visible,.tw:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+  .topbar .tb-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg);text-decoration:none;font-weight:600;font-size:14px}
+  .topbar .mnav{flex-basis:100%;max-height:70vh;overflow:auto;display:flex;flex-direction:column}
+  .topbar .mnav[hidden]{display:none}
+  .topbar .mnav a{padding:8px 10px;border-radius:8px;color:var(--fg);text-decoration:none;font-size:14px}
+  .topbar .mnav a.on,.topbar .mnav a:hover{background:var(--panel2);color:var(--acc)}
+  .tw table{min-width:560px}
+  .tw th:first-child,.tw td:first-child{position:sticky;left:0;background:var(--panel2);min-width:96px;z-index:1}
+  pre,.card,.note,.tip,.quiz,details{max-width:100%}
+  main{overflow-wrap:anywhere}
+  .grid>*{min-width:0}
+  main select,main input,main textarea{max-width:100%;min-width:0}
+}
 @media (prefers-reduced-motion: reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}

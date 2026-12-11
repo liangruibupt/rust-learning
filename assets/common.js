@@ -34,6 +34,21 @@ function seg(btns, onSel) {
   });
   nav.innerHTML = h;
   document.body.prepend(nav);
+  // Mobile top bar (shown <=900px via CSS): collapsible menu built from PAGES.
+  const bar = document.createElement('header');
+  bar.className = 'topbar';
+  const cur = PAGES.find(p => p.f === here) || PAGES[0];
+  let m = '<button type="button" class="menu-btn" aria-expanded="false" aria-controls="mnav">☰ 目录</button>' +
+          `<a class="tb-title" href="index.html">${cur.t}</a>` +
+          '<nav id="mnav" class="mnav" aria-label="课程目录" hidden>';
+  PAGES.forEach(p => { m += `<a href="${p.f}"${p.f === here ? ' class="on" aria-current="page"' : ''}>${p.t}</a>`; });
+  bar.innerHTML = m + '</nav>';
+  document.body.prepend(bar);
+  const mb = bar.querySelector('.menu-btn'), mn = bar.querySelector('#mnav');
+  const setMenu = open => { mn.hidden = !open; mb.setAttribute('aria-expanded', open); };
+  mb.addEventListener('click', () => setMenu(mn.hidden));
+  bar.addEventListener('keydown', e => { if (e.key === 'Escape' && !mn.hidden) { setMenu(false); mb.focus(); } });
+  matchMedia('(min-width:901px)').addEventListener('change', e => { if (e.matches) setMenu(false); });
   const main = document.querySelector('main');
   const i = PAGES.findIndex(p => p.f === here);
   if (main && i >= 0) {
@@ -46,6 +61,13 @@ function seg(btns, onSel) {
   }
 })();
 document.addEventListener('DOMContentLoaded', () => {
+  // Wrap tables in a horizontal scroller so wide tables never widen the page.
+  $$('main table').forEach(t => {
+    if (t.parentElement.classList.contains('tw')) return;
+    const w = document.createElement('div');
+    w.className = 'tw'; w.tabIndex = 0; w.setAttribute('role', 'region'); w.setAttribute('aria-label', '表格（可横向滚动）');
+    t.replaceWith(w); w.appendChild(t);
+  });
   // Quiz: <div class="quiz" data-answer="1"><b>Q</b><button class="btn opt">..</button>...<div class="qe">explain</div></div>
   $$('.quiz').forEach(q => {
     const ans = +q.dataset.answer;
