@@ -1,0 +1,9 @@
+.DS_Store
+target/
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.so
+*.log
+node_modules/

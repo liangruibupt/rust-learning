@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NN 页面标题</title><link rel="stylesheet" href="assets/style.css">
+<!-- 页面专属样式只能写在这个 <style> 里，并且类名加页面前缀（如 .p05-xxx）；不要改 assets/ -->
+<style></style></head>
+<body><main>
+<span class="badge lv-basic">基础班 · NN</span>
+<h1>页面标题</h1>
+<p class="lead">一句话目标：学完本页你能做什么。</p>
+
+<div class="card"><b>学习目标</b>
+<ul><li>目标 1（与 COURSE_PLAN.md 一致）</li><li>目标 2</li><li>目标 3</li></ul>
+<p class="mut">前置知识：…… 预计用时：30 分钟</p></div>
+
+<h2>1. 小节标题</h2>
+<p>正文。行内代码用 <code>Vec&lt;T&gt;</code>。</p>
+<div class="tip">提示：……</div>
+<div class="note">注意：……</div>
+
+<h3>带复制按钮的代码块</h3>
+<pre><code>fn main() {
+    println!("Hello, Rust!");
+}</code></pre>
+
+<h2>2. Java / Python / Rust 对照</h2>
+<div class="codetabs">
+  <div class="tabbar">
+    <button class="btn" data-lang="java" type="button">Java</button>
+    <button class="btn" data-lang="python" type="button">Python</button>
+    <button class="btn" data-lang="rust" type="button">Rust</button>
+  </div>
+  <div class="tabpane" data-lang="java"><pre><code>public class Main {
+    public static void main(String[] args) {
+        System.out.println("Hello");
+    }
+}</code></pre></div>
+  <div class="tabpane" data-lang="python"><pre><code>print("Hello")</code></pre></div>
+  <div class="tabpane" data-lang="rust"><pre><code>fn main() {
+    println!("Hello");
+}</code></pre></div>
+  <div class="cap">对照说明：一句话讲清三者差异。</div>
+</div>
+
+<h2>3. 小测验</h2>
+<div class="quiz" data-answer="1"><b>问题：……？</b>
+<button class="btn opt" type="button">A. 选项一</button>
+<button class="btn opt" type="button">B. 选项二（正确答案，data-answer 为 0 起的下标）</button>
+<button class="btn opt" type="button">C. 选项三</button>
+<div class="qe">解析：为什么 B 对，其他为什么错。</div></div>
+
+<h2>4. 练习</h2>
+<details class="exercise"><summary>练习：题目一句话</summary>
+<p>题目描述与验收标准。</p>
+<details><summary>参考答案</summary>
+<pre><code>// 答案代码</code></pre></details>
+</details>
+
+<h2>5. 小结</h2>
+<ul><li>要点 1</li><li>要点 2</li></ul>
+</main>
+<!-- 上一页/下一页由 assets/common.js 根据文件名自动生成，页面里不要手写 .pager -->
+<script src="assets/common.js"></script>
+</body></html>
