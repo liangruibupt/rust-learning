@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>11 实操：Axum vs FastAPI</title><link rel="stylesheet" href="assets/style.css">
+<style>
+.p11-bar{display:flex;align-items:center;gap:8px;margin:4px 0;font-size:.9em}
+.p11-bar b{width:70px;font-weight:600}
+.p11-bar i{display:block;height:14px;border-radius:3px;min-width:2px}
+.p11-py i{background:#2563eb}.p11-rs i{background:#d97706}
+.p11-calc input{width:90px}
+.p11-out{margin-top:8px;padding:10px;border:1px solid #8886;border-radius:8px}
+</style></head>
+<body><main>
+<span class="badge lv-prac">落地班 · 11</span>
+<h1>实操：Axum vs FastAPI</h1>
+<p class="lead">学完本页，你能为同一份 HTTP 接口契约写出 FastAPI 与 axum 两个实现，用同一套黑盒测试证明行为一致，并带着测量条件去解读压测数字，判断服务层迁移值不值得。</p>
+
+<div class="card"><b>学习目标</b>
+<ul>
+<li>实现同一组 HTTP 接口：FastAPI 基线与 Axum 版本</li>
+<li>用同一套测试验证两者行为一致</li>
+<li>用压测脚本比较吞吐、延迟分位与内存，说明测量条件</li>
+<li>总结何时值得为服务层迁移，何时不值得</li>
+</ul>
+<p class="mut">前置知识：05 页（tokio、async）、08 页（迁移策略）。预计用时：60 分钟。需要本机有 Python 3.11+ 与 cargo。</p></div>
+
+<h2>1. 先写契约，再写代码</h2>
+<p>对比两个实现的前提是它们做同一件事。所以先把接口写成表，再让两边都向这张表看齐。代码都在 <code>labs/axum-vs-fastapi/</code>，完整说明见该目录的 <code>README.md</code>。</p>
+<table>
+<tr><th>接口</th><th>成功</th><th>失败</th></tr>
+<tr><td><code>GET /health</code></td><td>200 <code>{"status":"ok"}</code></td><td></td></tr>
+<tr><td><code>POST /items</code> 体 <code>{name, price}</code></td><td>201 + 新对象，id 从 1 递增</td><td>400 <code>{"error":"invalid"}</code></td></tr>
+<tr><td><code>GET /items</code>、<code>GET /items/{id}</code></td><td>200</td><td>404 <code>{"error":"not found"}</code></td></tr>
+<tr><td><code>PUT /items/{id}</code>、<code>DELETE /items/{id}</code></td><td>200 / 204</td><td>400（体非法，先检查）/ 404</td></tr>
+<tr><td><code>GET /cpu?n=N</code></td><td>200 <code>{"n","primes"}</code>，试除法数 [2,N) 内素数</td><td>400（N 不在 1..1000000）</td></tr>
+</table>
+<div class="note">契约里最容易两边不一致的是<b>错误路径</b>：FastAPI 校验失败默认返回 422，axum 的 <code>Json</code> 提取器失败默认返回 400/415/422 的纯文本。本实验统一成 400 + <code>{"error":"invalid"}</code>。FastAPI 用 <code>StrictInt</code>/<code>StrictStr</code> 禁止把 <code>"1"</code> 悄悄转成 1，axum 侧 serde 本来就不转。</div>
+
+<h2>2. 两个实现，并排看</h2>
+<p>同一个接口 <code>GET /items/{id}</code>：</p>
+<div class="codetabs">
+  <div class="tabbar">
+    <button class="btn" data-lang="python" type="button">FastAPI</button>
+    <button class="btn" data-lang="rust" type="button">axum</button>
+  </div>
+  <div class="tabpane" data-lang="python"><pre><code>@app.get("/items/{raw_id}")
+async def get_item(raw_id: str):
+    i = _parse_id(raw_id)
+    with _lock:
+        rec = _items.get(i) if i is not None else None
+    return rec if rec else _err(404, "not found")</code></pre></div>
+  <div class="tabpane" data-lang="rust"><pre><code>async fn get_item(State(db): State&lt;Shared&gt;, Path(raw): Path&lt;String&gt;) -&gt; Response {
+    let found = parse_id(&amp;raw).and_then(|i| db.lock().unwrap().items.get(&amp;i).cloned());
+    match found {
+        Some(it) =&gt; Json(it).into_response(),
+        None =&gt; err(StatusCode::NOT_FOUND, "not found"),
+    }
+}</code></pre></div>
+  <div class="cap">两者结构几乎一一对应。差别在细节：Rust 版用 <code>Option</code> + <code>match</code> 穷尽两种结果，共享状态用 <code>Arc&lt;Mutex&lt;Db&gt;&gt;</code> 显式传入。</div>
+</div>
+
+<h3>CPU 密集接口：两个框架的惯用写法不同</h3>
+<div class="codetabs">
+  <div class="tabbar">
+    <button class="btn" data-lang="python" type="button">FastAPI</button>
+    <button class="btn" data-lang="rust" type="button">axum</button>
+  </div>
+  <div class="tabpane" data-lang="python"><pre><code># 普通 def：FastAPI 把它放进线程池，不会卡住事件循环
+# 但线程池里的 Python 代码仍受 GIL 限制，同一时刻只有一个线程在算
+@app.get("/cpu")
+def cpu(request: Request):
+    ...
+    return {"n": n, "primes": count_primes(n)}</code></pre></div>
+  <div class="tabpane" data-lang="rust"><pre><code>// spawn_blocking：交给阻塞线程池，不占用 async worker，可以多核并行
+let primes = tokio::task::spawn_blocking(move || count_primes(n)).await.unwrap();
+Json(json!({ "n": n, "primes": primes })).into_response()</code></pre></div>
+  <div class="cap">如果在 FastAPI 里写成 <code>async def</code> 并直接做 CPU 计算，整个事件循环都会被卡住；axum 里在 async 函数中直接跑长循环，同样会占住 tokio worker。第 05 页讲过这条规则。</div>
+</div>
+
+<h2>3. 一套测试，两个服务</h2>
+<p><code>tests/contract.py</code> 只用标准库，通过 HTTP 对任意地址发请求并断言状态码与 JSON，共 32 条检查，包含 404、非法体、非法查询参数、id 不复用等边界。因为是黑盒，它不关心对面是 Python 还是 Rust。</p>
+<pre><code>cd labs/axum-vs-fastapi
+pip install -r python/requirements.txt
+(cd rust &amp;&amp; cargo test &amp;&amp; cargo clippy --all-targets -- -D warnings &amp;&amp; cargo build --release)
+python bench/servers.py      # 依次启动并测试两个服务，结束后停止它们</code></pre>
+<p>预期输出：</p>
+<pre><code>OK: 32 checks passed against http://127.0.0.1:8101
+[fastapi] exit=0
+OK: 32 checks passed against http://127.0.0.1:8102
+[axum] exit=0</code></pre>
+<div class="tip">Rust 侧另有 <code>rust/tests/api.rs</code>，用 <code>tower::ServiceExt::oneshot</code> 直接调用 Router，不开端口，速度快，适合日常开发；黑盒脚本负责保证两个语言的实现对外一致。两者互补。</div>
+
+<h2>4. 压测：怎么测才不自欺</h2>
+<p><code>bench/load.py</code> 是一个自带的轻量客户端（4 个进程，每进程 asyncio + 原生 socket，HTTP/1.1 keep-alive）。它会自己启动两个服务（只绑 127.0.0.1），每个场景先<b>预热 3 秒</b>（不计入），再<b>测量 8 秒</b>，重复 3 轮取中位数，结束后停止服务。</p>
+<pre><code>python bench/load.py --out bench/results.json    # 约 3.5 分钟</code></pre>
+<p>下面是我在一台机器上跑出的真实结果（<code>labs/axum-vs-fastapi/bench/results.json</code>，2026-12-11）：</p>
+<table>
+<tr><th>场景</th><th>FastAPI rps</th><th>axum rps</th><th>FastAPI p50 / p99 (ms)</th><th>axum p50 / p99 (ms)</th></tr>
+<tr><td><code>/health</code></td><td>5,789</td><td>27,598</td><td>10.61 / 17.49</td><td>2.29 / 3.11</td></tr>
+<tr><td>POST + GET <code>/items</code></td><td>5,337</td><td>27,372</td><td>11.87 / 14.88</td><td>2.33 / 2.86</td></tr>
+<tr><td><code>/cpu?n=3000</code></td><td>495</td><td>25,135</td><td>15.98 / 21.33</td><td>0.30 / 0.56</td></tr>
+</table>
+<div class="p11-bar p11-py"><b>FastAPI</b><i id="p11-b1" data-v="5789"></i><span>health 5,789</span></div>
+<div class="p11-bar p11-rs"><b>axum</b><i id="p11-b2" data-v="27598"></i><span>health 27,598</span></div>
+<div class="p11-bar p11-py"><b>FastAPI</b><i id="p11-b3" data-v="495"></i><span>cpu 495</span></div>
+<div class="p11-bar p11-rs"><b>axum</b><i id="p11-b4" data-v="25135"></i><span>cpu 25,135</span></div>
+<p>空闲内存（RSS）：FastAPI 约 51 MB，axum 约 2.6 MB。</p>
+<p><b>测量条件</b>：Apple M1 Pro，macOS 26.7.3；Python 3.13.5、FastAPI 0.136.3、uvicorn 0.35.0（单进程）；rustc 1.100.1、axum 0.8.9（release 构建）。health 与 items 场景 64 条连接，cpu 场景 8 条连接。</p>
+<div class="note"><b>这些数字能说明什么、不能说明什么</b>
+<ul>
+<li><b>是量级，不是定论</b>：单机回环，客户端与服务端抢同一台机器；测量时宿主机 load average 一百以上。同一脚本更早的一次运行里，FastAPI items 三轮在 2,287–3,532 rps 之间摆动。你自己的机器会得到不同的数字。</li>
+<li><b>客户端是 Python</b>，axum 的真实上限可能比这里更高。</li>
+<li><b>闭环压测</b>：固定连接数，延迟约等于连接数 ÷ 吞吐，所以吞吐低的一方延迟必然高。它不是固定到达率下的延迟。</li>
+<li><b>内存</b>只有启动后的 RSS。压测结束时 FastAPI 的 RSS 读数反而比启动时低（macOS 内存压缩），所以结束时的读数不可用。</li>
+<li><b>/cpu 场景</b>比较的是“GIL 下的单核解释执行”与“多核编译执行”，两个因素叠在一起，不是纯粹的语言速度。</li>
+</ul></div>
+
+<h2>5. 差距什么时候重要，什么时候不重要</h2>
+<p>上表里 health 场景差约 5 倍，cpu 场景差约 50 倍。但这两个场景都<b>没有任何等待</b>：没有数据库、没有下游调用。真实服务的一次请求常常是这样的：</p>
+<table>
+<tr><th>请求类型</th><th>时间花在哪</th><th>换成 axum 的收益</th></tr>
+<tr><td>I/O 密集：查数据库 20 ms、调下游 30 ms，自身逻辑 0.2 ms</td><td>等待网络与数据库</td><td>很小。框架开销占比不到 1%，瓶颈在数据库和下游，换语言不会让它们变快。省的主要是并发连接多时的内存与 CPU</td></tr>
+<tr><td>CPU 密集：JSON 编解码大对象、校验、加解密、图像、解析</td><td>在进程内算</td><td>大。FastAPI 受 GIL 限制，一个进程最多用满一个核；Rust 可以多核</td></tr>
+<tr><td>高并发小请求（网关、代理、聚合层）</td><td>每个请求的固定开销</td><td>中到大。每核 rps 与尾延迟直接决定机器数</td></tr>
+</table>
+<div class="p11-calc card"><b>粗算：这次迁移值得吗？</b>
+<p class="mut">用你自己的数字估算。这是演示用的启发式，不是预测。</p>
+<p>每个请求总耗时 <input id="p11-total" type="number" value="50" min="0.1" step="0.1"> ms，其中等待 I/O 的部分 <input id="p11-io" type="number" value="49" min="0" step="0.1"> ms；自身 CPU 部分在 Rust 里大约快 <input id="p11-x" type="number" value="20" min="1" step="1"> 倍（请用你自己 profile 与测量的倍数，本实验 cpu 场景的比值不能直接套用）。</p>
+<div id="p11-out" class="p11-out"></div></div>
+<p>经验上，下面这些情况<b>值得</b>考虑迁移服务层：profile 显示 CPU 是瓶颈；单机已经用到多核仍不够；尾延迟 SLA 被 GC 或解释器抖动破坏；机器成本占大头。下面这些情况<b>多半不值得</b>：瓶颈在数据库或下游；服务 QPS 很低；业务逻辑每周都变；团队没有人能评审 Rust。更便宜的办法（加缓存、批处理、多 worker、把热点函数用 PyO3 抽出来，见实验 09）常常先该试。</p>
+
+<h2>6. 小测验</h2>
+<div class="quiz" data-answer="1"><b>一个接口 98% 的时间在等数据库返回。把服务从 FastAPI 换成 axum，延迟最可能怎样？</b>
+<button class="btn opt" type="button">A. 降到原来的约 1/5，和 /health 场景的倍数一样</button>
+<button class="btn opt" type="button">B. 基本不变，因为大头是数据库等待</button>
+<button class="btn opt" type="button">C. 变慢，因为 Rust 的数据库驱动更慢</button>
+<div class="qe">解析：B 对。/health 场景没有任何等待，所以框架开销全部可见；有 98% 等待时，框架部分最多占 2%，即使它快 20 倍，总耗时也只少约 2%。A 把无等待场景的倍数套到了有等待的场景。C 没有依据。</div></div>
+
+<div class="quiz" data-answer="2"><b>为什么 FastAPI 的 /cpu 接口要写成普通 <code>def</code> 而不是 <code>async def</code>？</b>
+<button class="btn opt" type="button">A. 普通 def 会让 Python 代码绕过 GIL</button>
+<button class="btn opt" type="button">B. async def 不能返回 JSON</button>
+<button class="btn opt" type="button">C. 普通 def 被放进线程池，CPU 计算不会卡住事件循环；但仍受 GIL 限制</button>
+<div class="qe">解析：C 对。A 错：线程池里的 Python 字节码依然受 GIL 约束，所以实测 cpu 场景只有约 495 rps。B 错：两种写法都能返回 JSON。</div></div>
+
+<div class="quiz" data-answer="0"><b>压测结果里 axum 只比 FastAPI 快 5 倍，而不是你预期的 50 倍。下面哪个解释最应该先排查？</b>
+<button class="btn opt" type="button">A. 压测客户端本身（Python）是否先成为了瓶颈，或客户端与服务端在抢同一台机器的 CPU</button>
+<button class="btn opt" type="button">B. Rust 编译器没有做优化，所以必须换成别的语言</button>
+<button class="btn opt" type="button">C. 回环网络会让 Rust 变慢</button>
+<div class="qe">解析：A 对。本实验的客户端是 Python，axum 的数字很可能被客户端限制了；同时，用 <code>cargo build --release</code> 而不是 debug 构建也是必查项。B、C 没有依据。</div></div>
+
+<h2>7. 练习</h2>
+<details class="exercise"><summary>练习：加一个 I/O 密集接口，亲自验证“差距什么时候不重要”</summary>
+<p>在契约里新增 <code>GET /slow?ms=N</code>（0 ≤ N ≤ 1000）：等待 N 毫秒后返回 <code>{"slept": N}</code>，非法参数返回 400。两边各实现一次，扩充 <code>tests/contract.py</code>，再在 <code>bench/load.py</code> 的 <code>SCENARIOS</code> 里加一个场景（建议 N=20，连接数调大一些）。比较两边的吞吐与 p50，并用自己的话解释：为什么这个场景下差距比 /health 小得多？注意 FastAPI 必须用 <code>await asyncio.sleep</code>，不能用 <code>time.sleep</code>。</p>
+<details><summary>参考答案</summary>
+<pre><code># FastAPI
+@app.get("/slow")
+async def slow(request: Request):
+    raw = request.query_params.get("ms", "")
+    if not (raw.isascii() and raw.isdigit()) or int(raw) &gt; 1000:
+        return _err(400, "invalid")
+    await asyncio.sleep(int(raw) / 1000)
+    return {"slept": int(raw)}
+
+// axum（在 app() 里加 .route("/slow", get(slow))）
+async fn slow(Query(q): Query&lt;BTreeMap&lt;String, String&gt;&gt;) -&gt; Response {
+    let ms = q.get("ms").and_then(|s| parse_id(s)).filter(|m| *m &lt;= 1000);
+    let Some(ms) = ms else { return err(StatusCode::BAD_REQUEST, "invalid") };
+    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+    Json(json!({ "slept": ms })).into_response()
+}</code></pre>
+<p>需要在 tokio 的 features 里加 <code>"time"</code>（<code>cargo add tokio -F time</code>）。预期现象：N=20 时每条连接每秒最多 50 个请求，64 条连接的理论上限约 3,200 rps，两边都会被“等待”卡住，吞吐接近且都接近这个上限。结论是：瓶颈是等待时，换框架救不了你。具体数字以你机器上的实测为准。</p></details>
+</details>
+
+<details class="exercise"><summary>练习：让 FastAPI 公平一点</summary>
+<p>用 <code>uvicorn --workers 4</code> 重新测 FastAPI 的三个场景（注意内存字典不再共享，items 场景的 <code>GET /items/1</code> 可能 404，需要先想清楚如何处理），把结果与单 worker 比较，回答：多 worker 能缩小 /cpu 场景的差距吗？它改变了什么、没改变什么？</p>
+<details><summary>参考答案</summary>
+<p>多 worker 是多进程，绕开了单进程的 GIL，所以 /cpu 与 /health 的吞吐会随核数近似线性增长，差距缩小。但每个 worker 都要加载一份解释器与依赖（内存按进程数倍增），内存里的数据不再共享（本实验的内存 CRUD 在多 worker 下语义不同，真实服务要换成外部存储），而单个请求的 CPU 耗时没变。具体倍数请在你的机器上测。</p></details>
+</details>
+
+<h2>8. 小结</h2>
+<ul>
+<li>对比两个实现先固定契约，并用同一套黑盒测试守住错误路径，否则比较的不是同一个东西。</li>
+<li>压测要预热、多轮取中位数、写明版本与条件；本实验在单机上测得无等待场景下 axum 吞吐约为 FastAPI 的 5 倍（health）到 50 倍（cpu），但这些数字有很大噪声与客户端限制。</li>
+<li>差距在 CPU 密集与高并发小请求时重要，在等待数据库或下游的 I/O 密集服务里通常不重要；迁移前先 profile。</li>
+</ul>
+<p>下一步：回到 <a href="08-practice-migration-strategy.html">第 08 页</a>，把本实验的测量方法用到你自己的服务上，决定第一个迁移点。</p>
+</main>
+<script src="assets/common.js"></script>
+<script>
+(function(){
+  var max=27598;
+  for(var i=1;i<=4;i++){var b=document.getElementById('p11-b'+i);b.style.width=Math.max(2,b.getAttribute('data-v')/max*320)+'px';}
+  var t=document.getElementById('p11-total'),io=document.getElementById('p11-io'),x=document.getElementById('p11-x'),out=document.getElementById('p11-out');
+  function calc(){
+    var T=+t.value,I=+io.value,X=+x.value;
+    if(!(T>0)||I<0||I>T||!(X>=1)){out.textContent='请检查输入：总耗时>0，0≤等待≤总耗时，倍数≥1。';return;}
+    var cpu=T-I,after=I+cpu/X,saved=(1-after/T)*100;
+    out.textContent='自身 CPU 部分 '+cpu.toFixed(2)+' ms，迁移后约 '+(cpu/X).toFixed(2)+' ms；单请求总耗时 '+T.toFixed(2)+' → '+after.toFixed(2)+' ms，减少约 '+saved.toFixed(1)+'%。'+(saved<10?' 收益很小，瓶颈在等待。':' 收益明显，值得进一步测量。');
+  }
+  [t,io,x].forEach(function(e){e.addEventListener('input',calc);});calc();
+})();
+</script>
+</body></html>
