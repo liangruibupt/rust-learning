@@ -122,7 +122,8 @@ fn main() {
 
 <h2>4. 常见报错与修法</h2>
 <h3>E0502：读借用还活着时去写</h3>
-<pre><code>fn main() {
+<pre><code>// ❌ 故意无法编译的反例（E0502）
+fn main() {
     let mut v = vec![1, 2, 3];
     let first = &amp;v[0];       // 只读借用
     v.push(4);               // error[E0502]: cannot borrow `v` as mutable
@@ -137,7 +138,8 @@ fn main() {
     println!("{first}");
 }</code></pre>
 <h3>E0499：同时两个可写借用</h3>
-<pre><code>fn main() {
+<pre><code>// ❌ 故意无法编译的反例（E0499）
+fn main() {
     let mut s = String::from("a");
     let r1 = &amp;mut s;
     let r2 = &amp;mut s;         // error[E0499]: cannot borrow `s` as mutable more than once
@@ -172,7 +174,8 @@ fn main() {
 }</code></pre>
 <p><code>'a</code> 的含义：返回的引用至多活到 <code>x</code> 和 <code>y</code> 中<b>较短</b>的那个为止。标注<b>不会改变任何引用实际活多久</b>，只是把“输出与输入的关系”告诉编译器，供它检查调用方。</p>
 <h3>悬垂引用被拒绝</h3>
-<pre><code>fn main() {
+<pre><code>// ❌ 故意无法编译的反例（E0597）
+fn main() {
     let r;
     {
         let x = 5;
@@ -224,7 +227,8 @@ fn main() {
 <h2>8. 练习</h2>
 <details class="exercise"><summary>练习：修好下面的代码，使其编译通过且输出 [1, 2, 3, 4] 与 4</summary>
 <p>要求不使用 <code>clone</code>，只调整借用方式或顺序。</p>
-<pre><code>fn count(v: Vec&lt;i32&gt;) -> usize {
+<pre><code>// ❌ 题目代码：当前无法编译（E0502）
+fn count(v: Vec&lt;i32&gt;) -> usize {
     v.len()
 }
 

@@ -155,7 +155,8 @@ fn main() {
 <tr><td><code>Send</code></td><td>值可以<b>移动</b>到另一个线程</td><td><code>Rc&lt;T&gt;</code>（引用计数非原子）</td></tr>
 <tr><td><code>Sync</code></td><td><code>&amp;T</code> 可以被多个线程<b>同时持有</b>（等价于 <code>&amp;T: Send</code>）</td><td><code>Cell</code>、<code>RefCell</code>（无同步的内部可变性）</td></tr></table>
 <p><code>thread::spawn</code> 的签名要求闭包 <code>F: Send + 'static</code>，闭包捕获的所有东西都得是 <code>Send</code>。把 <code>Rc</code> 传进去，编译器直接拒绝：</p>
-<pre><code>use std::rc::Rc;
+<pre><code>// ❌ 故意无法编译的反例（E0277）
+use std::rc::Rc;
 use std::thread;
 
 fn main() {
@@ -347,7 +348,8 @@ async fn main() {
 <tr><td>少量并发 + 阻塞库</td><td>普通线程</td><td>逻辑最简单，不需要把整条调用链改成 async</td></tr>
 <tr><td>async 中夹杂阻塞调用</td><td><code>spawn_blocking</code></td><td>保护 runtime 工作线程</td></tr></table>
 <p>rayon 的用法非常短（<code>rayon = "1"</code>）：</p>
-<pre><code>use rayon::prelude::*;
+<pre><code>// Cargo.toml: rayon = "1"
+use rayon::prelude::*;
 
 fn main() {
     let total: u64 = (1..=1_000_000u64).into_par_iter().map(|x| x * x % 7).sum();
