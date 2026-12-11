@@ -174,7 +174,7 @@ fn main() {
 <pre><code>trait Animal {
     fn name(&amp;self) -&gt; String;
     // 返回 Self，对象里不知道具体类型，所以限定只能在已知具体类型时调用
-    fn boxed_clone(&amp;self) -&gt; Self where Self: Sized;
+    fn duplicate(&amp;self) -&gt; Self where Self: Sized;
     // 泛型方法同理
     fn describe_with&lt;F: Fn(&amp;str) -&gt; String&gt;(&amp;self, f: F) -&gt; String where Self: Sized {
         f(&amp;self.name())
@@ -185,7 +185,7 @@ fn main() {
 struct Dog;
 impl Animal for Dog {
     fn name(&amp;self) -&gt; String { "dog".into() }
-    fn boxed_clone(&amp;self) -&gt; Self { Dog }
+    fn duplicate(&amp;self) -&gt; Self { Dog }
 }
 
 fn main() {
@@ -307,21 +307,22 @@ print(r)   # ['APPLE', 'CAT', 'DODO']</code></pre></div>
     println!("{total} {max} {evens} {pos:?}"); // 31 9 3 Some(4)
 }</code></pre>
 <h3>自己实现 Iterator</h3>
-<pre><code>struct Fib { a: u64, b: u64 }
+<pre><code>struct Fib { a: Option&lt;u64&gt;, b: Option&lt;u64&gt; }
 
 impl Iterator for Fib {
     type Item = u64;
     fn next(&amp;mut self) -&gt; Option&lt;u64&gt; {
-        let r = self.a;
+        let r = self.a?;
+        let next = self.b.and_then(|b| r.checked_add(b)); // 溢出得到 None
         self.a = self.b;
-        self.b = r.checked_add(self.b)?; // 溢出时返回 None 结束
-        Some(r)
+        self.b = next;
+        Some(r) // 先产出 r，溢出只影响之后的项
     }
 }
 
 fn main() {
     // 只实现了 next，就自动拥有所有适配器
-    let v: Vec&lt;u64&gt; = Fib { a: 0, b: 1 }.filter(|x| x % 2 == 0).take(5).collect();
+    let v: Vec&lt;u64&gt; = Fib { a: Some(0), b: Some(1) }.filter(|x| x % 2 == 0).take(5).collect();
     println!("{v:?}"); // [0, 2, 8, 34, 144]
 }</code></pre>
 <div class="note">常见坑：<code>iter()</code> 产出 <code>&amp;T</code>，<code>into_iter()</code> 消耗集合产出 <code>T</code>，<code>iter_mut()</code> 产出 <code>&amp;mut T</code>。<code>collect()</code> 往往需要类型标注（<code>Vec&lt;_&gt;</code> 或 turbofish <code>collect::&lt;Vec&lt;_&gt;&gt;()</code>）。</div>
@@ -441,7 +442,7 @@ fn main() {
 <button class="btn opt" type="button">B. m1 m2 m3 done</button>
 <button class="btn opt" type="button">C. done m1 m2 m3</button>
 <button class="btn opt" type="button">D. 编译错误</button>
-<div class="qe">解析：A。迭代器适配器是惰性的，没有消费者就不执行。编译器会提示 <code>unused_must_use</code> 警告。</div></div>
+<div class="qe">解析：A。迭代器适配器是惰性的，没有消费者就不执行。如果把适配器链绑定到变量（<code>let it = ...map(..);</code>）但不消费，编译器给出 unused variable 警告；作为裸表达式语句时才触发 <code>unused_must_use</code>（迭代器适配器带 <code>#[must_use]</code>）。</div></div>
 
 <h2>7. 练习</h2>
 <details class="exercise"><summary>练习 1：用 trait 对象实现可插拔的折扣策略</summary>

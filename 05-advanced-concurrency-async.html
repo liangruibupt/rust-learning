@@ -343,7 +343,7 @@ async fn main() {
     ticker.await.unwrap();
 }</code></pre>
 <table><tr><th>负载</th><th>首选</th><th>原因</th></tr>
-<tr><td>大量并发网络 IO（几千到几十万连接）</td><td>async + tokio</td><td>任务比线程轻得多，等待时不占线程</td></tr>
+<tr><td>大量并发网络 IO（连接数远多于线程数时）</td><td>async + tokio</td><td>任务比线程轻得多，等待时不占线程</td></tr>
 <tr><td>CPU 密集（数据并行）</td><td>线程 / <code>rayon</code></td><td>需要真正的多核并行</td></tr>
 <tr><td>少量并发 + 阻塞库</td><td>普通线程</td><td>逻辑最简单，不需要把整条调用链改成 async</td></tr>
 <tr><td>async 中夹杂阻塞调用</td><td><code>spawn_blocking</code></td><td>保护 runtime 工作线程</td></tr></table>
@@ -361,11 +361,11 @@ fn main() {
 <table>
 <tr><th></th><th>Rust</th><th>Python (CPython)</th><th>Java (JVM)</th></tr>
 <tr><td>线程模型</td><td>OS 线程 1:1；async 任务由 runtime 调度</td><td>OS 线程，但同一时刻只有一个执行字节码（GIL）</td><td>平台线程 1:1；JDK 21 起有虚拟线程（M:N）</td></tr>
-<tr><td>CPU 密集多核并行</td><td>直接可行</td><td>线程不行，用 multiprocessing 或 C 扩展释放 GIL；3.13 起有可选的 free-threaded 构建（实验性）</td><td>直接可行</td></tr>
+<tr><td>CPU 密集多核并行</td><td>直接可行</td><td>线程不行，用 multiprocessing 或 C 扩展释放 GIL；3.13 起有可选的 free-threaded 构建（3.13 实验性，3.14 起官方支持，非默认，<a href="https://peps.python.org/pep-0779/" rel="noopener">PEP 779</a>）</td><td>直接可行</td></tr>
 <tr><td>IO 密集高并发</td><td>async / tokio</td><td>asyncio 或线程</td><td>虚拟线程；或 NIO / 响应式</td></tr>
 <tr><td>数据竞争</td><td>编译期排除（Send/Sync）</td><td>GIL 保护解释器内部，业务层复合操作仍需锁</td><td>运行时问题，靠 <code>synchronized</code>、<code>volatile</code>、并发容器与评审</td></tr>
 <tr><td>async 的“染色”</td><td>有：async 函数只能被 async 调用或 block_on</td><td>有：同样需要事件循环</td><td>虚拟线程方案没有染色</td></tr></table>
-<div class="tip">选型提示：如果团队主要是 IO 密集的服务，Java 虚拟线程让你不改代码风格就拿到高并发；Rust 的优势在于同时拿到<b>无 GC 的延迟</b>和<b>编译期并发安全</b>，代价是 async 生态的学习成本。</div>
+<div class="tip">选型提示：如果团队主要是 IO 密集的服务，Java 虚拟线程让你基本不改代码风格就拿到 IO 高并发（注意 <code>synchronized</code> 或原生调用内阻塞会钉住载体线程，CPU 密集任务也不受益）；Rust 的优势在于同时拿到<b>无 GC 的延迟</b>和<b>编译期并发安全</b>，代价是 async 生态的学习成本。</div>
 
 <h2>8. 小测验</h2>
 <div class="quiz" data-answer="2"><b>下面哪段代码无法通过编译？</b>
@@ -387,7 +387,7 @@ async fn main() {
 <button class="btn opt" type="button">B. B 然后 A</button>
 <button class="btn opt" type="button">C. 只输出 B</button>
 <button class="btn opt" type="button">D. 编译错误</button>
-<div class="qe">解析：B。Future 是惰性的，<code>say()</code> 只构造状态机，直到 <code>.await</code> 才执行函数体。（如果去掉 <code>f.await</code>，则是 C，并且编译器会警告 Future 未被使用。）</div></div>
+<div class="qe">解析：B。Future 是惰性的，<code>say()</code> 只构造状态机，直到 <code>.await</code> 才执行函数体。（如果去掉 <code>f.await</code>，则是 C。此时 <code>f</code> 是未使用的变量，编译器给出 unused variable 警告；只有把 <code>say();</code> 作为裸语句时才触发 <code>unused_must_use</code>。）</div></div>
 
 <div class="quiz" data-answer="3"><b>在 tokio 的 async 函数里要解析一个 200MB 的 JSON，该怎么做？</b>
 <button class="btn opt" type="button">A. 直接在 async 函数里解析，再 <code>.await</code> 一次</button>
@@ -437,7 +437,7 @@ fn main() {
 </details>
 
 <details class="exercise"><summary>练习 2：并发请求 + 超时（tokio）</summary>
-<p>写 <code>async fn fetch(id, delay_ms)</code>，用 <code>tokio::time::sleep</code> 模拟请求。并发发起 5 个请求，延迟分别为 50、100、150、200、1000ms，给每个请求加 300ms 超时，打印成功与超时的数量（预期 4 成功、1 超时）。提示：<code>tokio::time::timeout</code>、<code>futures</code> 不是必需的，可用 <code>JoinSet</code>。</p>
+<p>写 <code>async fn fetch(id, delay_ms)</code>，用 <code>tokio::time::sleep</code> 模拟请求。并发发起 5 个请求，延迟分别为 50、100、150、200、1000ms，给每个请求加 300ms 超时，打印成功与超时的数量（预期 4 成功、1 超时）。提示：用 <code>tokio::time::timeout</code> 和 <code>JoinSet</code>，不需要 <code>futures</code> crate。</p>
 <details><summary>参考答案</summary>
 <pre><code>use std::time::Duration;
 use tokio::task::JoinSet;
