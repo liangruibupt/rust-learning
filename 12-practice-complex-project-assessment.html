@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>12 复杂项目迁移评估：案例与难度框架</title><link rel="stylesheet" href="assets/style.css">
+<style>
+.p12-filter{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+.p12-case{border:1px solid #8886;border-radius:8px;padding:12px;margin:10px 0}
+.p12-case[hidden]{display:none}
+.p12-case h3{margin-top:0}
+.p12-tag{display:inline-block;font-size:12px;padding:1px 8px;border-radius:10px;border:1px solid #8886;margin-right:6px}
+.p12-dim{display:grid;grid-template-columns:minmax(150px,1.2fr) 3fr 40px;gap:8px;align-items:center;margin:8px 0}
+.p12-dim small{display:block;opacity:.75}
+.p12-dim input[type=range]{width:100%}
+.p12-bar{height:12px;background:#8883;border-radius:6px;overflow:hidden;margin:8px 0}
+.p12-bar i{display:block;height:100%;width:0;background:#d97706}
+.p12-out{padding:12px;border-radius:8px;border:1px solid #8886;margin-top:10px}
+input.p12-num{width:90px}
+.p12-src li{margin:4px 0;word-break:break-all}
+</style></head>
+<body><main>
+<span class="badge lv-prac">落地班 · 12</span>
+<h1>复杂项目迁移评估：公开案例与难度框架</h1>
+<p class="lead">学完本页，你能用公开案例校准对“迁到 Rust”的预期，并用一套 8 维度打分框架判断自己的项目属于哪一档难度、该选哪种迁移策略。</p>
+
+<div class="card"><b>学习目标</b>
+<ul>
+<li>说出 Dropbox、Cloudflare、Discord、Pydantic、uv 等公开案例各自的迁移方式（重写、渐进、扩展）与已公开的收益</li>
+<li>区分“厂商自报的数字”和“可独立验证的数字”，并看出案例里的坑</li>
+<li>用 8 个维度、1–5 分的量表给一个项目打分，得到难度档位</li>
+<li>按档位选择：不迁移 / 热点扩展 / 绞杀者（strangler）渐进 / 整体重写</li>
+<li>用启发式公式粗估工作量区间，并知道它为什么只能做讨论起点</li>
+</ul>
+<p class="mut">前置知识：第 08 页（迁移策略）、第 04 页。预计用时：50 分钟。本页不联网；案例资料来自 2026-12-11 检索的公开页面，来源见文末。</p></div>
+
+<h2>1. 先看公开案例</h2>
+<p>下面每个案例都标了迁移方式。<b>所有性能与成本数字都是各公司或项目方自己发布的，本课程没有复测，一律视为“未独立验证”</b>。凡是原文没有给出数字的地方，本页不补数字。可以按策略筛选。</p>
+<div class="p12-filter" id="p12-filter">
+<button class="btn on" type="button" data-k="all">全部</button>
+<button class="btn" type="button" data-k="rewrite">整体重写</button>
+<button class="btn" type="button" data-k="ext">Python 扩展 / 内核替换</button>
+<button class="btn" type="button" data-k="new">新建（非迁移）</button>
+</div>
+
+<div class="p12-case" data-k="rewrite">
+<h3>Dropbox：桌面同步引擎 Nucleus（Python → Rust）</h3>
+<span class="p12-tag">整体重写</span><span class="p12-tag">2020-03 发布</span>
+<ul>
+<li><b>迁了什么</b>：桌面客户端同步引擎。旧系统称为 Sync Engine Classic（文中提到其 Python 代码）；新系统用 Rust 从零重写，代号 Nucleus。</li>
+<li><b>策略与理由</b>：原文称已经先做过模块重构、加 MyPy 注解、热点优化，但旧数据模型（文件移动没有稳定标识等）无法靠渐进改进修复，所以决定重写。原文给出了一份“重写检查表”，包括：是否已穷尽渐进改进、是否能接受功能开发放缓、是否有足够的工程人力与领域专家。</li>
+<li><b>代价</b>：原文说“过去四年”都在重建。作者明确表示“很多环境下重写会是糟糕的主意”。</li>
+<li><b>收益（原文口径）</b>：强一致的客户端-服务端协议、单线程确定性“控制线程”，因此可以用随机种子做仿真测试，每天运行数百万个场景。原文该篇没有给出 CPU 或延迟的对比数字。</li>
+<li><b>坑</b>：测试性要在架构阶段就设计进去；两套系统并行期间，旧系统的任何改动都会推迟新系统的完成日。</li>
+</ul></div>
+
+<div class="p12-case" data-k="rewrite">
+<h3>Cloudflare：Pingora（NGINX + Lua → Rust）</h3>
+<span class="p12-tag">整体重写</span><span class="p12-tag">2022-09 发布</span>
+<ul>
+<li><b>迁了什么</b>：连接 Cloudflare 网络与源站的 HTTP 代理服务，原先基于 NGINX（C）加 Lua。</li>
+<li><b>策略与理由</b>：评估过三条路（继续投入并 fork NGINX、换第三方代理、从零自建），按其说法每季度重新评估，持续多年后才决定自建。核心原因是 NGINX 的多进程模型导致连接池按 worker 隔离、连接复用率差；改为多线程 + work stealing（Tokio）。作者还指出自带 HTTP 库是为了兼容大量不合规流量。</li>
+<li><b>已报告的数字（厂商自报，未独立验证）</b>：每天处理超过 1 万亿请求；相同流量下约少用 70% CPU、67% 内存；整体流量 TTFB 中位数降低 5ms、第 95 百分位降低 80ms；某大客户连接复用率从 87.1% 升至 99.92%。</li>
+<li><b>要点</b>：原文强调延迟收益主要来自架构（跨线程共享连接池），“不是因为代码跑得更快”。也就是说，一部分收益换语言之外的重新设计也可能拿到。</li>
+<li><b>难度信号</b>：自研 HTTP 库、需要多年评估、需要大型专职团队。不是普通业务团队的参照物。</li>
+</ul></div>
+
+<div class="p12-case" data-k="rewrite">
+<h3>Discord：Read States 服务（Go → Rust）</h3>
+<span class="p12-tag">单个服务重写</span><span class="p12-tag">2020-02 发布</span>
+<ul>
+<li><b>迁了什么</b>：记录用户已读频道与消息的热路径服务，内存里有包含数千万条 Read State 的 LRU 缓存。</li>
+<li><b>起因</b>：Go 垃圾回收（GC）每约 2 分钟强制运行并需扫描整个缓存，造成延迟和 CPU 尖峰。调 GC 参数无效，缩小缓存又拉高 p99，原文说他们为此折衷了较长时间。</li>
+<li><b>策略</b>：先做粗略翻译，再瘦身；用 canary 节点灰度，再全量。原文称初次移植完成于 2019 年 5 月，Go 1.9.2。选这个服务的原因之一是它小而自包含。</li>
+<li><b>已报告结果（原文以图表为主，正文给出的是定性描述）</b>：Rust 版没有周期性尖峰，延迟、CPU、内存全面优于 Go 版；之后把缓存容量提到 800 万条。本页不引用图中读数。</li>
+<li><b>坑</b>：当时 Rust 稳定版的异步生态不成熟，团队选择使用 nightly 版本直到 async 稳定。今天这个问题已经不存在，但提醒我们：生态成熟度要按你<b>当前</b>的版本核对。</li>
+</ul></div>
+
+<div class="p12-case" data-k="ext">
+<h3>Pydantic v2：pydantic-core（Python → Rust 扩展内核）</h3>
+<span class="p12-tag">扩展 / 内核替换</span><span class="p12-tag">2023-04 首个 v2 alpha</span>
+<ul>
+<li><b>迁了什么</b>：数据校验与序列化的核心逻辑改由 Rust 的 pydantic-core 执行，经 PyO3 暴露给 Python；用户仍写 Python 模型。</li>
+<li><b>策略</b>：“Python 接口 + Rust 内核”。保留库的公开形态，替换内部实现。代价是 v2 对 v1 有不兼容的 API 变化，官方提供了迁移指南。</li>
+<li><b>已报告的数字（项目方自报，未独立验证）</b>：pydantic-core 的 README 称约比 v1 快 17 倍（取决于基准）；项目方在宣传中常见的区间是 4–50 倍。具体倍数随工作负载差异很大，请用你自己的模型实测。</li>
+<li><b>坑</b>：行为差异（严格模式 / 宽松模式、校验器写法）会让下游代码改动；加速只作用于校验这一段，端到端收益取决于它占多大比例（见第 08 页 Amdahl 估算）。</li>
+</ul></div>
+
+<div class="p12-case" data-k="ext">
+<h3>uv / Ruff：用 Rust 重做 Python 开发工具</h3>
+<span class="p12-tag">工具替换（对用户是命令行替换）</span><span class="p12-tag">uv：2024-02 公告</span>
+<ul>
+<li><b>迁了什么</b>：uv 取代 pip / pip-tools 一类的包管理流程；Ruff 取代 Flake8（及大量插件）等 linter。两者都是 Rust 写成、对外是命令行。</li>
+<li><b>策略</b>：不是迁移某个具体代码库，而是在同一问题上<b>新建</b>一个兼容的工具，让用户渐进切换。Ruff 官方 FAQ 明确说它不是 Pylint 的纯替身，规则集合有差异。</li>
+<li><b>已报告的数字（厂商自报，未独立验证）</b>：uv 公告里的基准是比 pip / pip-tools 快 8–10 倍（无缓存），热缓存下 80–115 倍；官方文档的概括是 10–100 倍。</li>
+<li><b>要点</b>：这类工具的收益来自“是命令行工具、数据流水线型、启动与 IO 并行都重要”，与业务服务的情形不同。</li>
+</ul></div>
+
+<div class="p12-case" data-k="new">
+<h3>AWS Firecracker 与 Android：新建组件与“新代码用 Rust”</h3>
+<span class="p12-tag">新建 / 增量采用</span>
+<ul>
+<li><b>Firecracker</b>：面向 Serverless 的开源虚拟机监视器，Rust 编写，NSDI 2020 论文介绍。它是新建组件，不是对已有 VMM 的迁移。第三方研究报告（arXiv）称其约 5 万行 Rust；该规模数字来自第三方，未验证。</li>
+<li><b>Android</b>：Google 的做法是“新代码优先用内存安全语言”，不去重写全部旧 C/C++。其博客称在 2025 年数据中，内存安全漏洞首次降到全部漏洞的 20% 以下。本页没有在本机核对原文细节，请以来源页为准。</li>
+<li><b>启示</b>：“只对新增模块用 Rust、旧代码保持原样”是风险最低的采用方式之一。Linux 内核引入 Rust 同样走“新增驱动先行”的路线，本页未检索其数字，不引用。</li>
+</ul></div>
+
+<div class="p12-case" data-k="new">
+<h3>Polars：Rust 内核 + Python API 的数据框</h3>
+<span class="p12-tag">新建（非迁移）</span>
+<ul>
+<li>Polars 是 Rust 实现、带 Python 绑定的数据框库，从一开始就是 Rust 项目，不是迁移案例。本页不引用其性能数字：基准与测试条件请直接看其官方基准页，并自己跑。</li>
+<li>放在这里的原因：它和 pydantic-core 一起说明“Python 用户体验 + Rust 内核”是成熟的交付形态。</li>
+</ul></div>
+
+<h3>横向对比：这些案例告诉我们什么</h3>
+<table>
+<tr><th>案例</th><th>方式</th><th>边界大小</th><th>成败的关键因素（据原文）</th></tr>
+<tr><td>Dropbox Nucleus</td><td>整体重写</td><td>整个客户端引擎</td><td>旧数据模型无法渐进修复；投入多年；以测试性为架构原则</td></tr>
+<tr><td>Cloudflare Pingora</td><td>整体重写</td><td>整个代理服务</td><td>架构（多线程共享连接池）是主要收益来源；大型专职团队</td></tr>
+<tr><td>Discord Read States</td><td>单服务重写</td><td>一个服务，边界是网络协议</td><td>小而自包含；有明确痛点（GC 尖峰）；canary 灰度</td></tr>
+<tr><td>Pydantic v2</td><td>扩展内核</td><td>库内部，边界是 PyO3</td><td>保留 Python 接口；API 有不兼容代价</td></tr>
+<tr><td>uv / Ruff</td><td>新建兼容工具</td><td>命令行</td><td>用户可渐进切换；不追求 100% 对等</td></tr>
+</table>
+<div class="note">共同点：没有一个案例是“因为 Rust 流行而迁”。每个都有明确、可描述的痛点（数据模型、GC 尖峰、进程模型、速度）。另一个共同点是多数公司本来就有强工程团队。选择偏差存在：失败或中途放弃的迁移很少公开写博客。</div>
+
+<h2>2. 迁移难度评估框架</h2>
+<p>框架把难度拆成 8 个维度，每个按 1（容易）到 5（困难）打分。这是讨论用的启发式工具，量表和阈值是本课程作者的经验归纳，<b>不是行业标准，也没有大样本验证</b>。</p>
+<h3>2.1 打分标准（Rubric）</h3>
+<table>
+<tr><th>维度</th><th>1 分（容易）</th><th>3 分（中等）</th><th>5 分（困难）</th></tr>
+<tr><td>动态特性 / 元编程</td><td>基本是普通函数与数据类，类型注解完整</td><td>有部分装饰器、反射、动态属性</td><td>大量 monkey patch、metaclass、运行时代码生成、插件按名字加载</td></tr>
+<tr><td>依赖生态缺口</td><td>依赖在 crates.io 都有成熟对应物</td><td>部分依赖有替代，需验证功能与维护状态</td><td>核心依赖没有 Rust 对应物（专有 SDK、科学计算栈等）</td></tr>
+<tr><td>FFI / 边界大小</td><td>边界窄：几个函数、数据量小</td><td>一个模块，跨边界的数据结构较多</td><td>边界很宽：大量回调、共享对象、频繁来回调用</td></tr>
+<tr><td>并发模型</td><td>单线程或简单批处理</td><td>asyncio / 线程池，状态共享较少</td><td>复杂共享可变状态、GIL 依赖、自定义调度</td></tr>
+<tr><td>团队技能</td><td>多人有 Rust 生产经验，能评审</td><td>有 1–2 位有经验者，其余在学</td><td>无人写过 Rust</td></tr>
+<tr><td>测试覆盖</td><td>覆盖率高，且有端到端 / 回放测试可对比新旧</td><td>单元测试有，行为对比靠人工</td><td>几乎没有测试，行为靠“生产里怎么跑就是规范”</td></tr>
+<tr><td>部署约束</td><td>容器化，可随时灰度与回滚</td><td>需要多平台 wheel 或特定运行环境</td><td>受监管 / 嵌入式 / 无法灰度，回滚代价极高</td></tr>
+<tr><td>代码规模（LOC）</td><td>约 1 万行以内</td><td>约 1–10 万行</td><td>超过约 10 万行（分档为作者设定，仅供参考）</td></tr>
+</table>
+
+<h3>2.2 交互式计分卡</h3>
+<p>拖动滑块打分，下方实时给出档位与建议。再选一个“收益证据”，因为难度高低只决定“能不能迁”，收益决定“值不值得迁”。</p>
+<div id="p12-card"></div>
+<div class="p12-bar"><i id="p12-bar"></i></div>
+<div class="p12-out" id="p12-out" aria-live="polite"></div>
+
+<h3>2.3 难度档位与策略</h3>
+<table>
+<tr><th>总分（8–40）</th><th>档位</th><th>典型特征</th><th>默认策略</th></tr>
+<tr><td>8–16</td><td>A 低</td><td>边界清晰、测试好、团队有人会 Rust</td><td>热点扩展，或有明确收益时整体重写</td></tr>
+<tr><td>17–24</td><td>B 中</td><td>有一些动态特性或依赖缺口</td><td>热点扩展 + 绞杀者式渐进</td></tr>
+<tr><td>25–32</td><td>C 高</td><td>多个维度在 4 分以上</td><td>只做窄边界的热点扩展，先补测试与培训</td></tr>
+<tr><td>33–40</td><td>D 很高</td><td>难以隔离、缺依赖、缺测试、缺人</td><td>暂不迁移，先降低难度（补测试、拆边界）</td></tr>
+</table>
+<div class="note">任何一个维度是 5 分且不可缓解（比如核心依赖没有对应物，或完全无人可评审），应把它当作“一票否决项”，即使总分不高也要先解决。总分会掩盖这种情况，这是求和式量表的已知缺点。</div>
+
+<h3>2.4 策略说明</h3>
+<div class="grid g2">
+<div class="card"><b>不迁移</b><p>瓶颈在 IO、已在原生库里执行、变更频繁、或没有团队能力。第 08 页已讲，常常是最便宜的答案。</p></div>
+<div class="card"><b>热点扩展（PyO3 等）</b><p>保留 Python 主体，把 profile 出来的热点函数或模块用 Rust 实现，带开关与一致性测试。Pydantic v2 属于这一类的极端形态。</p></div>
+<div class="card"><b>绞杀者（Strangler）渐进</b><p>在系统前面加一层路由，按接口或功能逐个把流量切到新的 Rust 服务，旧服务逐步萎缩。每步可回滚。Discord 单服务切换接近此形态。</p></div>
+<div class="card"><b>整体重写</b><p>只在渐进改进已穷尽、旧模型根本性不适合时考虑（Dropbox 的检查表）。需要多年周期、专职团队、能接受功能放缓。</p></div>
+</div>
+
+<h3>2.5 工作量区间启发式</h3>
+<p>下面的计算器把“代码行数 ÷ 人均周产出 × 难度系数”转成一个区间。<b>人均周产出和难度系数是本页作者设定的假设，不来自任何调研</b>，默认值只是占位，请用你们团队试点的真实数据替换。它只能回答“数量级大概多大”，不能当排期依据。原因：行数不等于复杂度；重写还包含理解旧行为、补测试、灰度、培训的时间；公开案例（如 Dropbox 的四年）说明现实往往远超按行数的估算。</p>
+<table id="p12-eff">
+<tr><th>输入</th><th>值</th><th>说明</th></tr>
+<tr><td>需迁移的代码行数</td><td><input class="p12-num" id="p12-loc" type="number" min="100" step="100" value="8000" aria-label="代码行数"></td><td>只填要迁移的部分，不是整个仓库</td></tr>
+<tr><td>人均周产出（行），乐观</td><td><input class="p12-num" id="p12-vhi" type="number" min="10" step="10" value="400" aria-label="乐观产出"></td><td>假设值，含测试与评审后的净产出</td></tr>
+<tr><td>人均周产出（行），保守</td><td><input class="p12-num" id="p12-vlo" type="number" min="10" step="10" value="150" aria-label="保守产出"></td><td>假设值，团队刚学 Rust 时更低</td></tr>
+<tr><td>难度系数（随档位）</td><td id="p12-mult">—</td><td>A 1.0 / B 1.5 / C 2.2 / D 3.0（假设值）</td></tr>
+</table>
+<div class="p12-out" id="p12-effout">先在上面的计分卡里打分。</div>
+
+<h2>3. 实例：评估一个假设的中型 Python 服务</h2>
+<p>以下是<b>虚构</b>的服务，用来演示评估过程，数字都是为教学设定的，不代表任何真实系统。</p>
+<div class="card"><b>背景</b>
+<ul>
+<li>订单报价服务：FastAPI + Pydantic + SQLAlchemy，约 4 万行 Python，12 个接口。</li>
+<li>profile 显示：约 70% 的 CPU 时间花在“价格规则引擎”模块（约 3000 行，纯计算，输入输出是 dict / dataclass）；其余主要在等数据库。</li>
+<li>团队 8 人，1 人写过 Rust；单元测试覆盖较好，另有一套回放历史请求的对比测试；容器化部署，可灰度。</li>
+<li>规则引擎里有少量动态派发（按名字查找规则函数），依赖多为标准库与 NumPy。</li>
+</ul></div>
+<p>点击按钮把这个例子的分数载入上面的计分卡，并看结论。</p>
+<p><button class="btn" id="p12-load" type="button">载入示例分数</button> <button class="btn" id="p12-reset" type="button">全部重置为 3</button></p>
+<table>
+<tr><th>维度</th><th>分</th><th>理由</th></tr>
+<tr><td>动态特性</td><td>3</td><td>按名字查规则函数，需改成显式注册表（enum / trait 对象）</td></tr>
+<tr><td>依赖缺口</td><td>2</td><td>NumPy 用法有限，可以用 ndarray 或手写循环</td></tr>
+<tr><td>FFI / 边界</td><td>2</td><td>只迁规则引擎：输入输出窄，但要把 dict 转成结构体</td></tr>
+<tr><td>并发</td><td>2</td><td>纯计算，无共享可变状态</td></tr>
+<tr><td>团队技能</td><td>4</td><td>只有 1 人写过 Rust</td></tr>
+<tr><td>测试覆盖</td><td>2</td><td>有回放对比测试，可校验新旧结果一致</td></tr>
+<tr><td>部署约束</td><td>2</td><td>可灰度、可回滚；需要构建多平台 wheel</td></tr>
+<tr><td>规模</td><td>2</td><td>“待迁移”部分只有 3000 行（若算整个服务是 4 万行，会是 3 分）</td></tr>
+</table>
+<p>合计 19 分，落在 B 档。关键判断：<b>评估对象选哪一块，分数就变了</b>。整个 4 万行服务评估约 22–24 分且收益并不集中；只评估规则引擎，分数反而更低、收益更集中。</p>
+<div class="tip">结论（示例）：不整体重写。第一步用 py-spy 与基准固定基线；第二步用 PyO3 把规则引擎做成扩展，加开关并在回放测试里对比新旧结果；第三步，若热点在 Amdahl 估算下整体加速上限仍然可观，再考虑把更多模块迁移。同时安排 2–3 人做第 01–03 页的培训，缓解“团队技能 4 分”。</div>
+<div class="note">如果上面估算中“规则引擎占 70%”被 profile 推翻（比如实际只占 15%），整个迁移的理由消失，应该回到第 08 页的向导，先优化数据库访问。</div>
+
+<h3>用 Rust 写打分逻辑（可选阅读）</h3>
+<p>框架本质是几行代码。下面的 Rust 实现了档位判断，包含“一票否决”规则。本页的代码写作时没有在本机编译（本机无 cargo），请自行用 <code>cargo run</code> 验证。</p>
+<pre><code>#[derive(Debug, PartialEq)]
+enum Tier { A, B, C, D }
+
+/// scores：8 个维度，每个 1..=5
+fn tier(scores: &amp;[u8; 8]) -&gt; Tier {
+    let sum: u32 = scores.iter().map(|&amp;s| s as u32).sum();
+    let blocker = scores.iter().any(|&amp;s| s == 5);
+    let base = match sum {
+        0..=16 =&gt; Tier::A,
+        17..=24 =&gt; Tier::B,
+        25..=32 =&gt; Tier::C,
+        _ =&gt; Tier::D,
+    };
+    // 有 5 分项时至少按 C 档处理
+    if blocker &amp;&amp; matches!(base, Tier::A | Tier::B) { Tier::C } else { base }
+}
+
+fn main() {
+    let demo = [3, 2, 2, 2, 4, 2, 2, 2];
+    println!("{:?}", tier(&amp;demo)); // B
+}</code></pre>
+
+<h2>4. 小测验</h2>
+<div class="quiz" data-answer="1"><b>Cloudflare 的 Pingora 文章里，TTFB 降低的主要原因是什么？</b>
+<button class="btn opt" type="button">A. Rust 代码本身执行得比 C 快很多</button>
+<button class="btn opt" type="button">B. 多线程共享连接池，提高了连接复用率，减少了握手</button>
+<button class="btn opt" type="button">C. 换成了更快的 TLS 算法</button>
+<div class="qe">解析：原文明确说这不是因为代码跑得更快（旧服务本来就是亚毫秒级处理），收益来自能跨线程共享连接的新架构。启示是：部分收益是重新设计带来的，不是语言本身。</div></div>
+
+<div class="quiz" data-answer="2"><b>某服务总分 22（B 档），但“依赖生态缺口”是 5 分，核心 SDK 在 Rust 里没有对应物。合适的做法是？</b>
+<button class="btn opt" type="button">A. 总分只有 22，按 B 档直接绞杀者迁移</button>
+<button class="btn opt" type="button">B. 忽略这一项，因为总分是主要依据</button>
+<button class="btn opt" type="button">C. 当作一票否决项：先解决缺口（自己写绑定、换方案、把该部分留在 Python），再谈迁移</button>
+<div class="qe">解析：求和会掩盖不可缓解的单项阻碍。第 2.3 节的提示说明，任何不可缓解的 5 分项都应先处理。</div></div>
+
+<div class="quiz" data-answer="0"><b>下面哪个说法对公开案例的使用是合适的？</b>
+<button class="btn opt" type="button">A. 案例数字是厂商自报，只能作为量级参考，必须用自己的数据和基准验证</button>
+<button class="btn opt" type="button">B. Pingora 少用 70% CPU，所以我们迁移后也会少用 70%</button>
+<button class="btn opt" type="button">C. 没有公开的失败案例，说明 Rust 迁移基本不会失败</button>
+<div class="qe">解析：B 把特定负载下的结果外推；C 是幸存者偏差，失败与放弃的迁移很少被公开写出。</div></div>
+
+<h2>5. 练习</h2>
+<details class="exercise"><summary>练习：评估你自己的（或虚构的）服务</summary>
+<p>任选一个你熟悉的 Python 或 Java 服务，完成：(1) 用 8 维度打分并写出每一项的一句理由；(2) 圈定“待迁移范围”，说明为何选这一块；(3) 写出收益证据（profile 结论，不是猜测）；(4) 用计分卡得出档位，选一种策略；(5) 写出第一步的回滚点与成功标准（可度量）。验收标准：每个分数都有理由；至少指出一个你认为被求和掩盖的风险。</p>
+<details><summary>参考答案（示例格式）</summary>
+<pre><code>服务：日志解析器（Python，1.2 万行）
+范围：只迁“行解析”模块（1500 行），原因：py-spy 显示占 CPU 62%
+分数：动态 2 / 依赖 2 / 边界 2 / 并发 1 / 团队 4 / 测试 3 / 部署 2 / 规模 1 = 17（B 档）
+收益证据：基线 p50 解析 180µs/行，目标 &lt;= 60µs/行（均为示例）
+策略：PyO3 扩展，环境变量开关新旧实现
+回滚点：关闭开关；旧实现保留一个发布周期
+成功标准：回放测试 100% 结果一致；端到端吞吐提升 &gt;= 1.5 倍
+被掩盖的风险：团队技能 4 分，只有 1 人能评审，评审会成为瓶颈</code></pre></details>
+</details>
+
+<details class="exercise"><summary>练习：改一改计分卡</summary>
+<p>在第 3 节载入示例分数，把“测试覆盖”改成 5（没有对比测试），观察档位和建议如何变化；然后写两句话说明：如果团队想把分数拉回去，最便宜的一步是什么？</p>
+<details><summary>参考答案</summary>
+<p>总分从 19 变成 22，仍是 B 档，但因出现 5 分项，页面会提示“按 C 档处理”。最便宜的一步通常是先补“回放历史请求”的对比测试：它同时降低迁移风险，而且对不迁移也有价值。</p></details>
+</details>
+
+<h2>6. 小结</h2>
+<ul>
+<li>公开案例的共同点是有明确痛点和可灰度的边界；数字都是自报，换到你的系统要重测。</li>
+<li>用 8 维度打分得到档位，但要留意被求和掩盖的“一票否决项”，以及评估范围选得不同，分数就不同。</li>
+<li>工作量公式只是量级估计；真正的依据是第 09 页那样的小试点数据。</li>
+</ul>
+<p>下一步：回到第 09–11 页的实验，用小试点产出你自己的基线数据，再回来修正这张计分卡。</p>
+
+<h2>来源（Sources）</h2>
+<p class="mut">以下均为纯文本 URL，页面本身不发起任何外部请求。检索日期 2026-12-11。第三方来源已标出。</p>
+<ul class="p12-src">
+<li>Dropbox，“Rewriting the heart of our sync engine”，2020-03：https://dropbox.tech/infrastructure/rewriting-the-heart-of-our-sync-engine（已读原文，四年、重写检查表、仿真测试均出自此处）</li>
+<li>Cloudflare，“How we built Pingora, the proxy that connects Cloudflare to the Internet”，2022-09：https://blog.cloudflare.com/how-we-built-pingora-the-proxy-that-connects-cloudflare-to-the-internet/（已读原文；70% CPU、67% 内存、TTFB 5ms / 80ms、87.1% → 99.92%、每天超过 1 万亿请求均为厂商自报）</li>
+<li>Discord，“Why Discord is switching from Go to Rust”，2020-02：https://discord.com/blog/why-discord-is-switching-from-go-to-rust（已读原文；正文无具体延迟数字，图表读数本页未引用）</li>
+<li>Pydantic，v2 alpha 公告，2023-04-03：https://pydantic.dev/articles/pydantic-v2-alpha ；pydantic-core 仓库 README（“约 17 倍”的说法，未独立验证）：https://github.com/pydantic/pydantic-core ；“4–50 倍”的说法见 Talk Python 访谈页：https://talkpython.fm/episodes/show/376/pydantic-v2-the-plan（二手转述，未独立验证）</li>
+<li>Astral，“Python packaging in Rust”（uv 公告，2024-02）：https://astral.sh/blog/uv（8–10 倍 / 80–115 倍为厂商基准，未独立验证）；uv 文档“10–100 倍”：https://docs.astral.sh/uv ；Ruff FAQ：https://docs.astral.sh/ruff/faq/</li>
+<li>Agache 等，“Firecracker: Lightweight Virtualization for Serverless Applications”，NSDI 2020：https://www.usenix.org/conference/nsdi20/presentation/agache ；约 5 万行 Rust 的说法来自第三方 arXiv 报告：https://arxiv.org/html/2005.12821v1</li>
+<li>Google，“Eliminating Memory Safety Vulnerabilities at the Source”，2024-09：https://security.googleblog.com/2024/09/eliminating-memory-safety-vulnerabilities-Android.html ；“Rust in Android: move fast and fix things”：https://blog.google/security/rust-in-android-move-fast-fix-things/（“低于 20%”据搜索摘要转述，本页未在本机读取全文）</li>
+<li>Polars 官网与基准页：https://pola.rs/ （本页未引用其数字）</li>
+</ul>
+</main>
+<script src="assets/common.js"></script>
+<script>
+(function(){
+  // 案例筛选
+  var fb = document.querySelectorAll('#p12-filter button'), cases = document.querySelectorAll('.p12-case');
+  fb.forEach(function(b){ b.addEventListener('click', function(){
+    fb.forEach(function(x){ x.classList.remove('on'); }); b.classList.add('on');
+    cases.forEach(function(c){ c.hidden = !(b.dataset.k === 'all' || c.dataset.k === b.dataset.k); });
+  }); });
+
+  // 计分卡
+  var DIMS = [
+    ['动态特性 / 元编程', '1 普通代码 … 5 大量运行时魔法'],
+    ['依赖生态缺口', '1 都有对应 … 5 核心依赖缺失'],
+    ['FFI / 边界大小', '1 窄 … 5 很宽、来回调用多'],
+    ['并发模型', '1 简单 … 5 复杂共享可变状态'],
+    ['团队技能', '1 有经验 … 5 无人会 Rust'],
+    ['测试覆盖', '1 很好 … 5 几乎没有'],
+    ['部署约束', '1 可灰度回滚 … 5 难以回滚'],
+    ['代码规模（LOC）', '1 小 … 5 超大']
+  ];
+  var card = document.getElementById('p12-card'), out = document.getElementById('p12-out');
+  var bar = document.getElementById('p12-bar'), sliders = [], vals = [];
+  var h = '';
+  DIMS.forEach(function(d, i){
+    h += '<div class="p12-dim"><label for="p12-s' + i + '">' + d[0] + '<small>' + d[1] + '</small></label>' +
+      '<input type="range" id="p12-s' + i + '" min="1" max="5" step="1" value="3"><b id="p12-v' + i + '">3</b></div>';
+  });
+  h += '<div class="p12-dim"><label for="p12-ben">收益证据<small>难度只回答“能不能迁”</small></label>' +
+    '<select id="p12-ben"><option value="0">没有 profile 证据</option><option value="1" selected>瓶颈集中在可隔离的热点</option><option value="2">问题是系统性的（架构 / 数据模型 / GC 等）</option></select><span></span></div>';
+  card.innerHTML = h;
+  DIMS.forEach(function(_, i){ sliders.push(document.getElementById('p12-s' + i)); });
+  var ben = document.getElementById('p12-ben');
+
+  var TIERS = [
+    {n:'A 低', m:1.0}, {n:'B 中', m:1.5}, {n:'C 高', m:2.2}, {n:'D 很高', m:3.0}
+  ];
+  var STRAT = [
+    // 行 = 档位 A..D；列 = 收益证据 0/1/2
+    ['先 profile，暂不迁移', '热点扩展（PyO3），可选整体重写', '可考虑整体重写，需有专职团队与检查表论证'],
+    ['先 profile，暂不迁移', '热点扩展 + 绞杀者式渐进', '绞杀者式渐进，逐个接口切换'],
+    ['不迁移', '只做窄边界的热点扩展，先补测试与培训', '先降难度（拆边界、补测试），再做绞杀者式渐进'],
+    ['不迁移', '不迁移；先降难度，再重新评估', '先降难度；不要直接重写']
+  ];
+  var cur = {tier: 0, sum: 8};
+  function tierOf(sum){ return sum <= 16 ? 0 : sum <= 24 ? 1 : sum <= 32 ? 2 : 3; }
+  function calc(){
+    var sum = 0, fives = [];
+    sliders.forEach(function(s, i){
+      var v = +s.value; sum += v; document.getElementById('p12-v' + i).textContent = v;
+      if (v === 5) fives.push(DIMS[i][0]);
+    });
+    var t = tierOf(sum), msg = '';
+    if (fives.length && t < 2) { t = 2; msg = '<p><b>一票否决提示：</b>' + fives.join('、') + ' 为 5 分，按 C 档处理，并优先解决这些项。</p>'; }
+    else if (fives.length) { msg = '<p><b>注意：</b>' + fives.join('、') + ' 为 5 分，应优先解决。</p>'; }
+    cur = {tier: t, sum: sum};
+    bar.style.width = ((sum - 8) / 32 * 100) + '%';
+    out.innerHTML = '<b>总分 ' + sum + ' / 40，难度档位：' + TIERS[t].n + '</b>' + msg +
+      '<p>建议策略：' + STRAT[t][+ben.value] + '</p><p class="mut">启发式结论，仅供讨论，请结合第 08 页的决策向导与真实试点数据。</p>';
+    effort();
+  }
+  function effort(){
+    var loc = +document.getElementById('p12-loc').value || 0;
+    var vhi = +document.getElementById('p12-vhi').value || 1;
+    var vlo = +document.getElementById('p12-vlo').value || 1;
+    var m = TIERS[cur.tier].m;
+    document.getElementById('p12-mult').textContent = TIERS[cur.tier].n + '：×' + m.toFixed(1);
+    var lo = loc / vhi * m, hi = loc / vlo * m;
+    document.getElementById('p12-effout').innerHTML =
+      '约 <b>' + lo.toFixed(0) + ' – ' + hi.toFixed(0) + ' 人周</b>（' + loc + ' 行 ÷ 人均周产出 × 难度系数 ' + m.toFixed(1) + '）。' +
+      '这是由上面的假设值机械算出的量级，不是预测；区间很宽是有意为之。';
+  }
+  sliders.forEach(function(s){ s.addEventListener('input', calc); });
+  ben.addEventListener('change', calc);
+  ['p12-loc','p12-vhi','p12-vlo'].forEach(function(id){ document.getElementById(id).addEventListener('input', effort); });
+  function setAll(a){ sliders.forEach(function(s, i){ s.value = a[i]; }); calc(); }
+  document.getElementById('p12-load').addEventListener('click', function(){ ben.value = '1'; setAll([3,2,2,2,4,2,2,2]); });
+  document.getElementById('p12-reset').addEventListener('click', function(){ setAll([3,3,3,3,3,3,3,3]); });
+  calc();
+})();
+</script>
+</body></html>
