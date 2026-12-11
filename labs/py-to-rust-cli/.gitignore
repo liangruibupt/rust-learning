@@ -1,0 +1,4 @@
+# 构建产物与基准数据（体积大，随用随生成）
+rust/target/
+bench/data/
+__pycache__/

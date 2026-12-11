@@ -1,0 +1,7 @@
+{
+  "group_by": "endpoint",
+  "rows_read": 0,
+  "filtered": 0,
+  "skipped": 0,
+  "groups": []
+}

@@ -1,0 +1,32 @@
+{
+  "group_by": "endpoint",
+  "rows_read": 20,
+  "filtered": 15,
+  "skipped": 0,
+  "groups": [
+    {
+      "key": "/api/orders",
+      "count": 2,
+      "error_count": 1,
+      "avg_ms": 454.0,
+      "p95_ms": 901,
+      "max_ms": 901
+    },
+    {
+      "key": "/api/users",
+      "count": 2,
+      "error_count": 1,
+      "avg_ms": 118.0,
+      "p95_ms": 230,
+      "max_ms": 230
+    },
+    {
+      "key": "/api/search",
+      "count": 1,
+      "error_count": 1,
+      "avg_ms": 1500.0,
+      "p95_ms": 1500,
+      "max_ms": 1500
+    }
+  ]
+}

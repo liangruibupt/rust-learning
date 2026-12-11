@@ -1,0 +1,15 @@
+[
+  {"name": "requests_default", "args": ["fixtures/requests.csv"], "exit": 0},
+  {"name": "requests_by_status", "args": ["fixtures/requests.csv", "--group-by", "status"], "exit": 0},
+  {"name": "requests_top2", "args": ["fixtures/requests.csv", "--top", "2"], "exit": 0},
+  {"name": "requests_min_status_400", "args": ["fixtures/requests.csv", "--min-status", "400"], "exit": 0},
+  {"name": "requests_strict_ok", "args": ["fixtures/requests.csv", "--strict"], "exit": 0},
+  {"name": "messy_default", "args": ["fixtures/messy.csv"], "exit": 0},
+  {"name": "messy_by_status_all", "args": ["fixtures/messy.csv", "--group-by", "status", "--top", "0"], "exit": 0},
+  {"name": "messy_strict", "args": ["fixtures/messy.csv", "--strict"], "exit": 2},
+  {"name": "header_only", "args": ["fixtures/header_only.csv"], "exit": 0},
+  {"name": "empty_file", "args": ["fixtures/empty.csv"], "exit": 2},
+  {"name": "bad_header", "args": ["fixtures/badheader.csv"], "exit": 2},
+  {"name": "not_utf8", "args": ["fixtures/nonutf8.csv"], "exit": 2},
+  {"name": "missing_file", "args": ["fixtures/does_not_exist.csv"], "exit": 2}
+]

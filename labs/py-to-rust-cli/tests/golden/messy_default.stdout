@@ -1,0 +1,40 @@
+{
+  "group_by": "endpoint",
+  "rows_read": 7,
+  "filtered": 0,
+  "skipped": 9,
+  "groups": [
+    {
+      "key": "/search?q=a,b",
+      "count": 2,
+      "error_count": 0,
+      "avg_ms": 15.0,
+      "p95_ms": 20,
+      "max_ms": 20
+    },
+    {
+      "key": "/x",
+      "count": 2,
+      "error_count": 0,
+      "avg_ms": 2147483648.0,
+      "p95_ms": 4294967295,
+      "max_ms": 4294967295
+    },
+    {
+      "key": "/用户/列表",
+      "count": 2,
+      "error_count": 1,
+      "avg_ms": 49.5,
+      "p95_ms": 66,
+      "max_ms": 66
+    },
+    {
+      "key": "multi\nline",
+      "count": 1,
+      "error_count": 0,
+      "avg_ms": 5.0,
+      "p95_ms": 5,
+      "max_ms": 5
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "group_by": "status",
+  "rows_read": 20,
+  "filtered": 0,
+  "skipped": 0,
+  "groups": [
+    {
+      "key": "200",
+      "count": 13,
+      "error_count": 0,
+      "avg_ms": 28.77,
+      "p95_ms": 120,
+      "max_ms": 120
+    },
+    {
+      "key": "404",
+      "count": 2,
+      "error_count": 0,
+      "avg_ms": 6.5,
+      "p95_ms": 7,
+      "max_ms": 7
+    },
+    {
+      "key": "500",
+      "count": 2,
+      "error_count": 2,
+      "avg_ms": 865.0,
+      "p95_ms": 1500,
+      "max_ms": 1500
+    },
+    {
+      "key": "201",
+      "count": 1,
+      "error_count": 0,
+      "avg_ms": 52.0,
+      "p95_ms": 52,
+      "max_ms": 52
+    },
+    {
+      "key": "302",
+      "count": 1,
+      "error_count": 0,
+      "avg_ms": 4.0,
+      "p95_ms": 4,
+      "max_ms": 4
+    },
+    {
+      "key": "503",
+      "count": 1,
+      "error_count": 1,
+      "avg_ms": 901.0,
+      "p95_ms": 901,
+      "max_ms": 901
+    }
+  ]
+}

@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>10 实操：把 Python CLI 重写成 Rust</title><link rel="stylesheet" href="assets/style.css">
+<style>
+.p10-steps{counter-reset:p10}
+.p10-steps>li{margin:8px 0}
+.p10-num{text-align:right;font-variant-numeric:tabular-nums}
+</style></head>
+<body><main>
+<span class="badge lv-prac">落地班 · 10</span>
+<h1>实操：把 Python CLI 重写成 Rust</h1>
+<p class="lead">学完本页，你能把一个小而真实的 Python 命令行工具用 clap + serde 重写成 Rust，用同一组样例证明输出逐字节一致，并用脚本测出两者的启动时间、吞吐和分发差异。</p>
+
+<div class="card"><b>学习目标</b>
+<ul>
+<li>选一个小而真实的 Python CLI 作为基线（本页：日志 CSV 分析器 <code>logstat</code>）</li>
+<li>用 clap + serde 重写，保持命令行接口与输出一致</li>
+<li>用同一组样例（golden file）做行为对比测试</li>
+<li>对比启动时间、吞吐、二进制分发的差异，并只引用实测数字</li>
+</ul>
+<p class="mut">前置知识：03 页（Result 与错误处理）、07 页（cargo test / clippy / fmt）、08 页（迁移策略）。预计用时：60 分钟。代码在本仓库 <code>labs/py-to-rust-cli/</code>，完整命令见该目录的 <code>README.md</code>。</p></div>
+
+<h2>1. 基线：一个小而真实的 Python CLI</h2>
+<p><code>logstat</code> 读取请求日志 CSV（表头 <code>ts,endpoint,status,latency_ms</code>），按 <code>endpoint</code> 或 <code>status</code> 分组，输出每组的次数、5xx 错误数、平均延迟、p95、最大值，格式为 JSON。它覆盖了 CLI 迁移里常见的几件事：参数解析、文件读取、解析与校验、分组聚合、排序、JSON 输出、错误处理与退出码。</p>
+<pre><code>python python/logstat.py tests/fixtures/requests.csv --top 1
+{
+  "group_by": "endpoint",
+  "rows_read": 20,
+  "filtered": 0,
+  "skipped": 0,
+  "groups": [
+    {
+      "key": "/api/users",
+      "count": 6,
+      "error_count": 1,
+      "avg_ms": 47.83,
+      "p95_ms": 230,
+      "max_ms": 230
+    }
+  ]
+}</code></pre>
+<div class="card"><b>先把“行为”写死，再谈重写</b>
+<ul>
+<li>输出是 API：键顺序、缩进、末尾换行、数字格式都算行为。</li>
+<li>错误也是 API：失败时 stderr 输出 <code>error: ...</code>，退出码 2。</li>
+<li>平均值用整数运算四舍五入到 0.01（<code>(sum*200+count)//(2*count)</code>），再除以 100。这样 Python 与 Rust 不会因为浮点求和顺序不同而出现末位差异。</li>
+<li>p95 用 nearest-rank：<code>lat[ceil(0.95*n)-1]</code>，全是整数运算。</li>
+</ul></div>
+<div class="tip">提示：设计基线时就避开“两种语言默认行为不同”的坑，比如 Python <code>int(" 200")</code> 接受空白和正号，Rust <code>"+200".parse::&lt;u32&gt;()</code> 也接受正号。所以两边都先限定“纯 ASCII 数字”再转换。</div>
+
+<h2>2. 动手步骤</h2>
+<ol class="p10-steps">
+<li><b>跑通基线</b>：<code>python python/logstat.py tests/fixtures/requests.csv --group-by status</code>。再试 <code>messy.csv</code>（含坏行、带引号的逗号、中文、换行）和 <code>--strict</code>。</li>
+<li><b>固定行为：生成 golden</b>：<code>tests/cases.json</code> 列出 13 个用例（参数 + 期望退出码），<code>python tests/test_parity.py --update</code> 用 Python 版生成 <code>tests/golden/*.stdout / *.stderr</code>。这一步只在“有意修改行为”时重做。</li>
+<li><b>建 Rust 项目</b>：<code>rust/Cargo.toml</code> 依赖 <code>clap</code>（derive）、<code>csv</code>、<code>serde</code>、<code>serde_json</code>、<code>anyhow</code>、<code>thiserror</code>。逻辑放 <code>lib.rs</code>，<code>main.rs</code> 只做入口，这样逻辑能被单元测试直接调用。</li>
+<li><b>逐段翻译</b>：按第 3 节的对照表，一段一段翻，不要先“设计得更 Rust”。目标是先拿到一致，再重构。</li>
+<li><b>跑 Rust 的金标准测试</b>：<code>cd rust &amp;&amp; cargo test</code>。<code>tests/golden.rs</code> 读取同一份 <code>cases.json</code> 和 golden，对每个用例比较 stdout、stderr、退出码。</li>
+<li><b>跑跨语言一致性测试</b>：<code>cargo build --release</code> 后 <code>python tests/test_parity.py</code>，同一批 golden 分别验证 Python 版和 Rust 二进制。</li>
+<li><b>质量门禁</b>：<code>cargo fmt --check</code> 与 <code>cargo clippy --all-targets -- -D warnings</code>（07 页）。</li>
+<li><b>计时</b>：<code>python bench/bench.py</code>，见第 5 节。</li>
+</ol>
+
+<h2>3. Python 惯用法 → Rust 惯用法对照表</h2>
+<table>
+<tr><th>Python（<code>logstat.py</code>）</th><th>Rust（<code>lib.rs</code>）</th><th>迁移时的要点</th></tr>
+<tr><td><code>class LogstatError(Exception)</code> + <code>raise</code> / <code>except</code></td><td><code>#[derive(Error)] enum LogstatError</code> + <code>Result&lt;T, LogstatError&gt;</code> + <code>?</code></td><td>异常变成返回值，调用方必须处理；<code>thiserror</code> 生成 <code>Display</code>，消息文字要与 Python 完全一致</td></tr>
+<tr><td><code>try: ... except ValueError</code> 逐行校验</td><td><code>fn parse_row(..) -&gt; Result&lt;_, String&gt;</code> + <code>match</code></td><td>“跳过还是中止”由 <code>strict</code> 决定，用 match 守卫 <code>Err(reason) if strict</code> 表达</td></tr>
+<tr><td><code>parse_uint</code> 返回 <code>None</code></td><td><code>fn parse_uint(&amp;str) -&gt; Option&lt;u32&gt;</code></td><td><code>None</code> 变成显式的 <code>Option</code>；<code>let Some(x) = .. else { return .. }</code> 取代 <code>if x is None</code></td></tr>
+<tr><td><code>dict</code> / <code>setdefault(key, []).append</code></td><td><code>HashMap&lt;String, Vec&lt;u32&gt;&gt;</code> + <code>entry(key).or_default().push</code></td><td><code>HashMap</code> 迭代顺序不固定，输出前必须显式排序（Python 3.7+ 的 dict 保持插入顺序，容易让人忘记）</td></tr>
+<tr><td>手写 dict 作为输出记录</td><td><code>#[derive(Serialize)] struct Group / Report</code></td><td>字段声明顺序就是 JSON 键顺序；类型在编译期固定，少一个字段会直接报错</td></tr>
+<tr><td><code>json.dumps(obj, indent=2, ensure_ascii=False)</code></td><td><code>serde_json::to_writer_pretty</code> + <code>writeln!</code></td><td>两者都是 2 空格缩进、不转义非 ASCII；Python 的 <code>+ "\n"</code> 要自己补</td></tr>
+<tr><td><code>argparse.ArgumentParser</code></td><td><code>#[derive(Parser)] struct Args</code>（clap derive）</td><td><code>choices</code> 变成 <code>ValueEnum</code>；<code>--top</code> 用 <code>usize</code>，类型本身就拒绝负数，用法错误的提示文字与 argparse 不同</td></tr>
+<tr><td><code>csv.reader</code> + <code>if r</code> 跳过空行</td><td><code>csv::ReaderBuilder</code>（<code>has_headers(false)</code>、<code>flexible(true)</code>）</td><td>csv crate 默认跳过空行；字段数不固定时要打开 <code>flexible</code>，否则坏行会变成解析错误</td></tr>
+<tr><td><code>sorted(..., key=lambda g: (-g["count"], g["key"]))</code></td><td><code>sort_by(|a, b| b.count.cmp(&amp;a.count).then_with(|| a.key.cmp(&amp;b.key)))</code></td><td>Python 按码点比较，Rust <code>String</code> 按 UTF-8 字节比较，两者顺序相同</td></tr>
+<tr><td>大整数自动扩展</td><td>显式选 <code>u32</code> / <code>u64</code></td><td>求和用 <code>u64</code>；范围检查要和 Python 的上限（<code>U32_MAX</code>）对齐</td></tr>
+<tr><td><code>main()</code> 返回 int，<code>sys.exit</code></td><td><code>fn main() -&gt; ExitCode</code> + <code>anyhow::Result</code></td><td><code>anyhow</code> 用在应用边界汇总错误，<code>thiserror</code> 用在库内部定义具体错误</td></tr>
+</table>
+
+<h3>三个关键片段对照</h3>
+<div class="codetabs">
+  <div class="tabbar">
+    <button class="btn" data-lang="java" type="button">Java</button>
+    <button class="btn" data-lang="python" type="button">Python</button>
+    <button class="btn" data-lang="rust" type="button">Rust</button>
+  </div>
+  <div class="tabpane" data-lang="java"><pre><code>// 受检异常 + Map.computeIfAbsent
+class LogstatException extends Exception {
+    LogstatException(String m) { super(m); }
+}
+
+Map&lt;String, List&lt;Integer&gt;&gt; groups = new HashMap&lt;&gt;();
+groups.computeIfAbsent(key, k -&gt; new ArrayList&lt;&gt;()).add(latency);</code></pre></div>
+  <div class="tabpane" data-lang="python"><pre><code>class LogstatError(Exception):
+    pass
+
+def parse_uint(s):
+    if s == "" or not (s.isascii() and s.isdigit()):
+        return None
+    return int(s)
+
+groups.setdefault(key, []).append(latency)</code></pre></div>
+  <div class="tabpane" data-lang="rust"><pre><code>#[derive(Debug, Error)]
+pub enum LogstatError {
+    #[error("cannot read {0}")]
+    Read(String),
+    #[error("row {row}: {reason}")]
+    BadRow { row: usize, reason: String },
+}
+
+fn parse_uint(s: &amp;str) -&gt; Option&lt;u32&gt; {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+groups.entry(key).or_default().push(latency);</code></pre></div>
+  <div class="cap">异常、<code>None</code>、字典默认值，在 Rust 里分别变成枚举、<code>Option</code>、<code>entry</code> API。</div>
+</div>
+
+<h3>入口：clap + serde + anyhow</h3>
+<pre><code>#[derive(Parser, Debug)]
+#[command(name = "logstat", about = "Summarize a request-log CSV.")]
+pub struct Args {
+    file: PathBuf,
+    #[arg(long, value_enum, default_value = "endpoint")]
+    group_by: GroupBy,
+    #[arg(long, default_value_t = 10)]
+    top: usize,
+    #[arg(long, default_value_t = 0)]
+    min_status: u32,
+    #[arg(long)]
+    strict: bool,
+}
+
+pub fn run&lt;I, T&gt;(argv: I) -&gt; anyhow::Result&lt;()&gt;
+where I: IntoIterator&lt;Item = T&gt;, T: Into&lt;OsString&gt; + Clone {
+    let args = Args::parse_from(argv);
+    let mut report = analyze(&amp;read_text(&amp;args.file)?, args.group_by, args.min_status, args.strict)?;
+    if args.top &gt; 0 { report.groups.truncate(args.top); }
+    let mut stdout = std::io::stdout().lock();
+    serde_json::to_writer_pretty(&amp;mut stdout, &amp;report)?;
+    writeln!(stdout)?;
+    Ok(())
+}</code></pre>
+<p><code>?</code> 把 <code>LogstatError</code> 转成 <code>anyhow::Error</code>，<code>main.rs</code> 统一打印 <code>error: {e}</code> 并返回退出码 2，对应 Python 的 <code>except LogstatError</code>。</p>
+<div class="note">注意：本页的 <code>top</code> 在 Python 版里是 <code>type=int</code>，负数等同于 0；Rust 版用 <code>usize</code>，负数会被 clap 拒绝。这是有意保留、已记录的差异，所以一致性测试只覆盖合法用法。迁移时把这类差异写进 README，比假装完全一致更可靠。</div>
+
+<h2>4. 一致性测试：golden file</h2>
+<p>思路：用例与期望输出都放在语言无关的文件里，两种语言的测试各自读取。</p>
+<pre><code>tests/
+  cases.json          # [{"name": "...", "args": [...], "exit": 0}, ...]
+  fixtures/*.csv      # 输入，含坏行、引号逗号、中文、非 UTF-8、空文件
+  golden/NAME.stdout  # 期望 stdout（由 Python 版生成并提交）
+  golden/NAME.stderr  # 期望 stderr
+  test_parity.py      # Python 版 + Rust 二进制 都要通过
+rust/tests/golden.rs  # cargo test 读同一份文件</code></pre>
+<p>Rust 侧的测试用 <code>env!("CARGO_BIN_EXE_logstat")</code> 拿到刚编译的二进制，把当前目录设为 <code>tests/</code>，逐字节比较 stdout、stderr 和退出码：</p>
+<pre><code>let out = Command::new(env!("CARGO_BIN_EXE_logstat"))
+    .args(&amp;args)
+    .current_dir(&amp;tests_dir)
+    .output()
+    .unwrap();
+assert_eq!(out.status.code(), Some(expected_exit));
+assert_eq!(out.stdout, golden("stdout"));
+assert_eq!(out.stderr, golden("stderr"));</code></pre>
+<div class="tip">提示：golden 由 Python 版生成，意味着“旧实现就是规格”。如果发现 Python 版本身有 bug，先修 Python、重新生成 golden、再让 Rust 跟上，不要让两边悄悄分叉。</div>
+
+<h2>5. 计时：只引用实测数字</h2>
+<p><code>bench/bench.py</code> 做的事：用固定种子生成 100 万行数据；先校验两个版本在大文件上输出逐字节一致，不一致就不计时；每个场景预热 1 次后重复多次，报告最小值与中位数；打印 Python / rustc 版本与机器信息。下表是作者在一台 Apple Silicon Mac（Darwin arm64，10 逻辑核）上、2026-12-11 运行的一次结果，机器当时并非空闲，仅供参考，请自己重跑。</p>
+<table>
+<tr><th>场景</th><th>Python 3.13.5 最小 / 中位（秒）</th><th>Rust 1.100.1 release 最小 / 中位（秒）</th><th>中位数倍率</th></tr>
+<tr><td>启动，20 行文件，50 次</td><td class="p10-num">0.0731 / 0.0816</td><td class="p10-num">0.0105 / 0.0112</td><td class="p10-num">7.3x</td></tr>
+<tr><td>吞吐，100 万行（48.9 MB），7 次</td><td class="p10-num">1.6561 / 1.7066</td><td class="p10-num">0.2470 / 0.2509</td><td class="p10-num">6.8x</td></tr>
+</table>
+<ul>
+<li><b>启动</b>：差距主要是解释器启动与模块导入；Rust 进程几乎没有启动成本。对“被脚本高频调用”的 CLI，这一项最有感。</li>
+<li><b>吞吐</b>：这是一个 IO + 解析 + 聚合的小任务，Python 的 <code>csv</code> 模块底层本来就是 C，所以倍率只有个位数，而不是几十倍。热点已在原生库里时，收益有限，08 页的评分卡也是这样提醒的。</li>
+<li><b>分发</b>：Rust release 二进制 0.68 MB（<code>lto = true</code>、<code>strip = true</code>），拷贝即用；Python 脚本只有 4.5 KB，但目标机器需要合适版本的解释器。</li>
+<li>测量边界：整进程墙钟时间，没有做 CPU 绑定或显著性检验；只在一台机器上测过。</li>
+</ul>
+
+<h2>6. 小测验</h2>
+<div class="quiz" data-answer="2"><b>问题：Rust 版输出分组结果前为什么必须显式排序？</b>
+<button class="btn opt" type="button">A. <code>Vec</code> 默认不保序</button>
+<button class="btn opt" type="button">B. serde_json 会随机打乱键顺序</button>
+<button class="btn opt" type="button">C. <code>HashMap</code> 的迭代顺序不固定，而 Python 的 dict 保持插入顺序，结果才恰好稳定</button>
+<button class="btn opt" type="button">D. clap 要求输出有序</button>
+<div class="qe">解析：C 正确。<code>Vec</code> 保序；serde_json 对 struct 按字段声明顺序输出；clap 与输出顺序无关。这也是迁移中“隐式依赖旧语言行为”的典型例子。</div></div>
+
+<div class="quiz" data-answer="1"><b>问题：下面哪一项最能说明“Rust 版和 Python 版行为一致”？</b>
+<button class="btn opt" type="button">A. <code>cargo clippy -D warnings</code> 通过</button>
+<button class="btn opt" type="button">B. 同一份 golden 文件上，两个版本的 stdout、stderr、退出码逐字节相同</button>
+<button class="btn opt" type="button">C. 两个版本在一个样例上的数字看起来差不多</button>
+<button class="btn opt" type="button">D. Rust 版比 Python 版快</button>
+<div class="qe">解析：B 正确。clippy 只检查代码质量，不检查行为；“看起来差不多”不可复现；速度与正确性无关。</div></div>
+
+<div class="quiz" data-answer="0"><b>问题：本实验的吞吐倍率只有约 7 倍，最主要的原因是？</b>
+<button class="btn opt" type="button">A. 任务以 IO、CSV 解析为主，Python 的 <code>csv</code> 模块底层已是 C 实现，可提速的部分有限</button>
+<button class="btn opt" type="button">B. Rust 的 HashMap 很慢</button>
+<button class="btn opt" type="button">C. 计时脚本没有用 release 构建</button>
+<button class="btn opt" type="button">D. serde_json 比 json 模块慢</button>
+<div class="qe">解析：A 正确。脚本强制使用 release 构建；其余两项没有证据。倍率取决于任务形态，不要把它外推到别的程序。</div></div>
+
+<h2>7. 练习</h2>
+<details class="exercise"><summary>练习：给两个版本加上 <code>--format csv</code>，并保持一致</summary>
+<p>在 Python 版和 Rust 版中同时新增参数 <code>--format json|csv</code>（默认 json）。csv 输出表头 <code>key,count,error_count,avg_ms,p95_ms,max_ms</code>，每组一行，不输出汇总字段。验收标准：</p>
+<ul>
+<li>在 <code>tests/cases.json</code> 加至少 2 个 <code>--format csv</code> 用例，用 <code>--update</code> 生成 golden；</li>
+<li><code>cargo test</code> 与 <code>python tests/test_parity.py</code> 全部通过；</li>
+<li><code>cargo fmt --check</code> 和 <code>cargo clippy --all-targets -- -D warnings</code> 通过。</li>
+</ul>
+<details><summary>参考答案（思路与关键代码）</summary>
+<pre><code>// Rust：新增 ValueEnum，并在 run() 里分支
+#[derive(Copy, Clone, Debug, ValueEnum)]
+pub enum Format { Json, Csv }
+
+// Args 中：
+#[arg(long, value_enum, default_value = "json")]
+format: Format,
+
+// run() 中：
+match args.format {
+    Format::Json =&gt; {
+        serde_json::to_writer_pretty(&amp;mut stdout, &amp;report)?;
+        writeln!(stdout)?;
+    }
+    Format::Csv =&gt; {
+        let mut w = csv::Writer::from_writer(&amp;mut stdout);
+        w.write_record(["key", "count", "error_count", "avg_ms", "p95_ms", "max_ms"])?;
+        for g in &amp;report.groups {
+            w.write_record([
+                g.key.as_str(),
+                &amp;g.count.to_string(),
+                &amp;g.error_count.to_string(),
+                &amp;g.avg_ms.to_string(),
+                &amp;g.p95_ms.to_string(),
+                &amp;g.max_ms.to_string(),
+            ])?;
+        }
+        w.flush()?;
+    }
+}</code></pre>
+<pre><code># Python：用 csv.writer，lineterminator 要与 Rust 的 csv::Writer 一致（"\n"）
+w = csv.writer(sys.stdout, lineterminator="\n")
+w.writerow(["key", "count", "error_count", "avg_ms", "p95_ms", "max_ms"])
+for g in report["groups"]:
+    w.writerow([g["key"], g["count"], g["error_count"], g["avg_ms"], g["p95_ms"], g["max_ms"]])</code></pre>
+<p>容易踩的坑：Python <code>csv.writer</code> 默认行结束符是 <code>\r\n</code>，必须显式设为 <code>\n</code>；浮点数 <code>47.83</code> 在两边的文本表示要核对（<code>avg_ms</code> 为 <code>20.0</code> 时 Python 输出 <code>20.0</code>，Rust <code>f64::to_string</code> 输出 <code>20</code>，需要统一格式，例如两边都改成 <code>format!("{:.2}")</code> / <code>f"{x:.2f}"</code>）。发现不一致时，让 golden 测试告诉你，而不是靠肉眼。</p>
+</details>
+</details>
+
+<h2>8. 小结</h2>
+<ul>
+<li>先固定行为（输出、错误、退出码）并生成 golden，再逐段翻译；一致性靠 golden 证明，而不是靠感觉。</li>
+<li>异常变 <code>Result</code>，<code>dict</code> 变 <code>HashMap</code> 后要显式排序，手写 dict 变 <code>struct</code> + serde；差异（如用法错误提示）要写进文档。</li>
+<li>本实验在一台机器上测得启动约 7 倍、吞吐约 7 倍，二进制 0.68 MB；数字随任务与机器而变，迁移前先在自己的场景里跑一遍计时脚本。</li>
+</ul>
+<p>下一步：进入 <a href="11-lab-service-axum-vs-fastapi.html">第 11 页</a>，把同样的“基线 + 重写 + 一致性测试”方法用到 HTTP 服务上。</p>
+</main>
+<script src="assets/common.js"></script>
+</body></html>

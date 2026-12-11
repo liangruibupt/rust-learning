@@ -1,0 +1,18 @@
+[package]
+name = "logstat"
+version = "0.1.0"
+edition = "2021"
+description = "Rust rewrite of the Python logstat CLI (lab 10)"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+csv = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
