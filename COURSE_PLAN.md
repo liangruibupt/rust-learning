@@ -1,6 +1,6 @@
 # Rust 学习课程：写作计划与页面约定
 
-面向已有 Java / Python 经验的工程师。纯静态 HTML，不依赖任何外部 CDN，离线可读。13 页（基础班 4、进阶班 3、落地班 6）加 4 个实验目录，由多位并行写手各负责若干页；**每页只归一位写手**，写手只改自己名下的文件。
+面向已有 Java / Python 经验的工程师。纯静态 HTML，不依赖任何外部 CDN，离线可读。14 页（基础班 5、进阶班 3、落地班 6、延伸 1）加 4 个实验目录，由多位并行写手各负责若干页；**每页只归一位写手**，写手只改自己名下的文件。
 
 ## 1. 所有权规则（并行写作不冲突）
 
@@ -31,7 +31,7 @@
 
 ## 3. 页面清单与学习目标
 
-状态：全部 **已完成**（13 页与 4 个实验）。
+状态：全部 **已完成**（14 页与 4 个实验）。
 
 ### 基础班
 
@@ -55,6 +55,13 @@
 - 用 `Option` 取代 null，用 `Result` 与 `?` 处理错误
 - 区分 panic 与可恢复错误，会用 `thiserror` / `anyhow` 的基本场景
 - 对照 Java 异常与 Python 异常，说明显式错误传播的取舍
+
+**03b-basics-std-toolbox.html**：标准库工具箱（补齐 03 与 04 之间的日常语言特性）
+- 区分 `String` 与 `&str`，知道切片按字节而不是按字符
+- 使用 `Vec`、`HashMap` 与 entry API，区分 panic 与返回 `Option` 的访问
+- 区分闭包的 `Fn` / `FnMut` / `FnOnce`，知道 `move` 的作用
+- 用 `mod` / `pub` / `pub(crate)` / `use` 组织代码并控制可见性
+- 实现 `From` / `Display` / `Default`，认识 `AsRef` 与 `Cow`；用 `Drop` 理解 RAII；会写 `let else`、守卫与 `@` 绑定
 
 **04-basics-vs-java-python.html**：Rust vs Java vs Python 对比
 - 内存模型：所有权 vs GC vs 引用计数 + GC，各自的延迟与内存特征
@@ -125,6 +132,14 @@
 - 同一条订单数据管道做纯 Python、Python+Rust 扩展、纯 Rust 三个变体，输出逐字节一致
 - 测端到端、分阶段耗时与峰值内存，说明测量条件与噪声
 - 记录迁移工作量与摩擦点，总结哪些 Python 特性难移植
+
+### 延伸
+
+**14-advanced-reading.html**：进阶阅读（无小测验与练习，是阅读清单）
+- 官方与权威资料：The Book、Rust by Example、rustlings、std、Cargo Book、API Guidelines
+- 课程只讲了入口的主题：async 原理、unsafe 与 Miri、过程宏、语言细则
+- 课程有意不覆盖的主题：tracing、proptest、cargo-audit / deny、no_std、WebAssembly
+- 所有外部链接在写入前逐个确认可访问
 
 ## 4. 实验目录规范（labs/*）
 

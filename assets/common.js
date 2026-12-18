@@ -4,6 +4,7 @@ const PAGES = [
   { f: '01-basics-why-rust.html', t: '01 为什么学 Rust', lv: '基础班' },
   { f: '02-basics-ownership.html', t: '02 所有权、借用与生命周期', lv: '基础班' },
   { f: '03-basics-types-errors.html', t: '03 类型系统与错误处理', lv: '基础班' },
+  { f: '03b-basics-std-toolbox.html', t: '03B 标准库工具箱', lv: '基础班' },
   { f: '04-basics-vs-java-python.html', t: '04 Rust vs Java vs Python', lv: '基础班' },
   { f: '05-advanced-concurrency-async.html', t: '05 并发与异步', lv: '进阶班' },
   { f: '06-advanced-traits-smartptr-macros.html', t: '06 trait、智能指针与宏', lv: '进阶班' },
@@ -14,6 +15,7 @@ const PAGES = [
   { f: '11-lab-service-axum-vs-fastapi.html', t: '11 实操：Axum vs FastAPI', lv: '落地班' },
   { f: '12-practice-complex-project-assessment.html', t: '12 复杂项目迁移评估', lv: '落地班' },
   { f: '13-lab-complex-benchmark.html', t: '13 实操：复杂项目基准', lv: '落地班' },
+  { f: '14-advanced-reading.html', t: '14 进阶阅读', lv: '延伸' },
 ];
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];

@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03B 标准库工具箱：字符串、集合、闭包、模块与常用 trait</title><link rel="stylesheet" href="assets/style.css">
+<style></style></head>
+<body><main>
+<span class="badge lv-basic">基础班 · 03B</span>
+<h1>标准库工具箱：字符串、集合、闭包、模块与常用 trait</h1>
+<p class="lead">学完本页你能分清 <code>String</code> 与 <code>&amp;str</code>，用好 <code>Vec</code> 与 <code>HashMap</code>，读懂闭包的三种 trait，拆分模块并控制可见性，并写出符合惯例的转换、默认值与清理代码。</p>
+
+<div class="card"><b>学习目标</b>
+<ul>
+<li>区分 <code>String</code> 与 <code>&amp;str</code>，知道切片按字节而不是按字符</li>
+<li>使用 <code>Vec</code>、<code>HashMap</code> 与 entry API，知道哪些操作会 panic，哪些返回 <code>Option</code></li>
+<li>说清闭包捕获变量的方式，区分 <code>Fn</code>、<code>FnMut</code>、<code>FnOnce</code></li>
+<li>用 <code>mod</code>、<code>pub</code>、<code>pub(crate)</code>、<code>use</code> 组织代码并控制可见性</li>
+<li>实现 <code>From</code>/<code>Into</code>、<code>Display</code>、<code>Default</code>，认识 <code>AsRef</code>、<code>Cow</code></li>
+<li>用 <code>Drop</code> 理解 RAII 与析构顺序，用 <code>let else</code>、守卫与 <code>@</code> 绑定写模式匹配</li>
+</ul>
+<p class="mut">前置知识：第 01 到 03 页。预计用时：60 分钟。第 02 页的所有权规则是本页大多数“为什么”的答案。</p></div>
+
+<h2>1. String 与 &amp;str</h2>
+<p>两者都是 UTF-8 文本。<code>String</code> 拥有堆上的缓冲区，可增长；<code>&amp;str</code> 是对一段 UTF-8 字节的借用（指针加长度），不拥有数据。字符串字面量的类型是 <code>&amp;'static str</code>。函数参数优先写 <code>&amp;str</code>，调用方传 <code>&amp;String</code> 也能自动转换。</p>
+<pre><code>fn first_word(s: &amp;str) -> &amp;str {
+    s.split_whitespace().next().unwrap_or("")
+}
+
+fn main() {
+    let owned: String = String::from("hello world");
+    let lit: &amp;str = "hello world";   // 字面量：&amp;'static str
+    let part: &amp;str = &amp;owned[0..5];   // 切片：借用，不复制
+    println!("{part} {}", first_word(lit)); // hello hello
+
+    let s = "héllo";
+    println!("{} {}", s.len(), s.chars().count()); // 6 5（len 是字节数）
+    // &amp;s[0..2] 会在运行时 panic：下标 2 落在 é 的两个字节中间
+}</code></pre>
+<div class="note">与 Java、Python 的差别：Java 的 <code>String</code> 与 Python 的 <code>str</code> 按字符（UTF-16 单元或码点）索引。Rust 不允许 <code>s[i]</code> 取单个字符，切片 <code>s[a..b]</code> 的下标是字节偏移，必须落在字符边界上。要按字符处理，用 <code>chars()</code>。</div>
+
+<h2>2. Vec 与 HashMap</h2>
+<p><code>Vec&lt;T&gt;</code> 对应 Java 的 <code>ArrayList</code> 与 Python 的 <code>list</code>。<code>v[i]</code> 越界会 panic，<code>v.get(i)</code> 返回 <code>Option</code>，处理外部输入时用后者。<code>HashMap</code> 的 entry API 用一次查找完成“没有就插入，有就修改”。</p>
+<pre><code>use std::collections::HashMap;
+
+fn main() {
+    let mut v = vec![3, 1, 2];
+    v.push(4);
+    v.sort();
+    println!("{:?} {:?}", v.first().copied(), v.get(10)); // Some(1) None
+
+    let mut counts: HashMap&lt;&amp;str, usize&gt; = HashMap::new();
+    for w in "a b a c a b".split(' ') {
+        *counts.entry(w).or_insert(0) += 1;
+    }
+    let mut pairs: Vec&lt;_&gt; = counts.into_iter().collect();
+    pairs.sort(); // HashMap 的遍历顺序不固定，要稳定输出就先排序
+    println!("{:?}", pairs); // [("a", 3), ("b", 2), ("c", 1)]
+}</code></pre>
+<div class="codetabs">
+  <div class="tabbar">
+    <button class="btn" data-lang="java" type="button">Java</button>
+    <button class="btn" data-lang="python" type="button">Python</button>
+    <button class="btn" data-lang="rust" type="button">Rust</button>
+  </div>
+  <div class="tabpane" data-lang="java"><pre><code>Map&lt;String, Integer&gt; counts = new HashMap&lt;&gt;();
+for (String w : "a b a c a b".split(" ")) {
+    counts.merge(w, 1, Integer::sum);
+}</code></pre></div>
+  <div class="tabpane" data-lang="python"><pre><code>from collections import Counter
+counts = Counter("a b a c a b".split(" "))</code></pre></div>
+  <div class="tabpane" data-lang="rust"><pre><code>let mut counts: HashMap&lt;&amp;str, usize&gt; = HashMap::new();
+for w in "a b a c a b".split(' ') {
+    *counts.entry(w).or_insert(0) += 1;
+}</code></pre></div>
+  <div class="cap">三者做同一件事：统计词频。Rust 的 <code>HashMap</code> 默认哈希器抗 HashDoS，遍历顺序随机；需要有序用 <code>BTreeMap</code>。</div>
+</div>
+
+<h2>3. 闭包与 Fn、FnMut、FnOnce</h2>
+<p>闭包是可以捕获外部变量的匿名函数。编译器按闭包体对捕获变量的<b>使用方式</b>推断它实现哪个 trait：只读用 <code>Fn</code>，修改用 <code>FnMut</code>，把捕获的值移出（消耗）则只能是 <code>FnOnce</code>。<code>move</code> 关键字让闭包拿走捕获变量的所有权，线程和返回闭包时常用。</p>
+<pre><code>fn apply&lt;F: Fn(i32) -> i32&gt;(f: F, x: i32) -> i32 {
+    f(x)
+}
+
+fn make_adder(n: i32) -> impl Fn(i32) -> i32 {
+    move |x| x + n // move：n 的值进入闭包，函数返回后仍有效
+}
+
+fn main() {
+    let k = 10;
+    println!("{}", apply(|x| x * k, 3)); // 30，只读借用 k
+
+    let add5 = make_adder(5);
+    println!("{}", add5(1)); // 6
+
+    let mut total = 0;
+    let mut acc = |x: i32| total += x; // 修改捕获变量：FnMut
+    acc(1);
+    acc(2);
+    println!("{total}"); // 3
+
+    let name = String::from("rust");
+    let consume = move || name; // 把 name 移出：只能调用一次（FnOnce）
+    let n = consume();
+    println!("{n}");
+}</code></pre>
+<div class="tip">选 trait 的经验：函数参数里要求越宽松越好。只调用一次就写 <code>FnOnce</code>，会修改状态写 <code>FnMut</code>，需要反复只读调用并可能跨线程共享才写 <code>Fn</code>。每个 <code>Fn</code> 都满足 <code>FnMut</code> 与 <code>FnOnce</code>，反之不成立。</div>
+
+<h2>4. 模块与可见性</h2>
+<p>Rust 的可见性默认是<b>私有</b>：不写 <code>pub</code>，项只在定义它的模块及其子模块内可见。这与 Java 默认包私有、Python 靠下划线约定不同，由编译器强制。<code>pub(crate)</code> 表示“整个 crate 内可见，对外不可见”，是写库时最常用的折中。</p>
+<pre><code>mod shapes {
+    pub struct Circle {
+        pub r: f64,
+        id: u32, // 私有字段：模块外不能直接构造或读取
+    }
+
+    impl Circle {
+        pub fn new(r: f64) -> Self {
+            Circle { r, id: next_id() }
+        }
+        pub fn id(&amp;self) -> u32 {
+            self.id
+        }
+    }
+
+    fn next_id() -> u32 {
+        7 // 私有函数，只有 shapes 内部能调用
+    }
+
+    pub(crate) fn area(c: &amp;Circle) -> f64 {
+        std::f64::consts::PI * c.r * c.r
+    }
+}
+
+use shapes::{area, Circle};
+
+fn main() {
+    let c = Circle::new(2.0);
+    println!("{:.2} {}", area(&amp;c), c.id()); // 12.57 7
+}</code></pre>
+<p>实际项目中模块通常是文件：<code>mod shapes;</code> 会去找 <code>shapes.rs</code> 或 <code>shapes/mod.rs</code>。<code>use</code> 只是把路径引入当前作用域，不会加载代码。带私有字段的 struct 在模块外无法用字面量构造，这正是“用 <code>new</code> 保证不变量”的做法。</p>
+
+<h2>5. 常用 trait：From/Into、Display、Default、AsRef</h2>
+<ul>
+<li><code>From&lt;T&gt;</code>：定义“从 T 转换而来”，实现它就自动获得 <code>Into</code>。第 03 页的 <code>?</code> 就靠 <code>From</code> 转换错误类型。</li>
+<li><code>Display</code>：面向用户的文本输出，对应 <code>{}</code>；<code>Debug</code> 面向开发者，对应 <code>{:?}</code>，通常用 derive。</li>
+<li><code>Default</code>：默认值，常配合结构体更新语法 <code>..Default::default()</code> 使用。</li>
+<li><code>AsRef&lt;str&gt;</code>：让函数同时接受 <code>&amp;str</code>、<code>String</code> 等能“看作 str”的类型。</li>
+</ul>
+<pre><code>use std::fmt;
+
+#[derive(Debug, Default)]
+struct Config {
+    name: String,
+    retries: u32,
+    verbose: bool,
+}
+
+struct Celsius(f64);
+struct Fahrenheit(f64);
+
+impl From&lt;Celsius&gt; for Fahrenheit {
+    fn from(c: Celsius) -> Self {
+        Fahrenheit(c.0 * 9.0 / 5.0 + 32.0)
+    }
+}
+
+impl fmt::Display for Fahrenheit {
+    fn fmt(&amp;self, f: &amp;mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{:.1}°F", self.0)
+    }
+}
+
+fn shout&lt;S: AsRef&lt;str&gt;&gt;(s: S) -> String {
+    s.as_ref().to_uppercase()
+}
+
+fn main() {
+    let f: Fahrenheit = Celsius(100.0).into(); // 实现 From 就得到 Into
+    println!("{f}"); // 212.0°F
+
+    let cfg = Config { retries: 3, ..Default::default() };
+    println!("{:?}", cfg); // Config { name: "", retries: 3, verbose: false }
+
+    println!("{} {}", shout("a"), shout(String::from("b"))); // A B
+}</code></pre>
+<div class="note"><code>Cow&lt;str&gt;</code>（clone on write）表示“可能是借用，也可能是拥有”：大多数输入不需要修改时零拷贝，需要修改时才分配。本页不展开，标准库文档的 <code>std::borrow::Cow</code> 有完整例子。运算符重载同理是实现 <code>std::ops::Add</code> 等 trait，原理与上面相同。</div>
+
+<h2>6. Drop 与 RAII</h2>
+<p>Rust 没有 GC，也没有 <code>finally</code>。资源（内存、文件、锁、连接）由拥有它的值负责：值离开作用域时，编译器自动调用 <code>Drop::drop</code>。局部变量按声明的<b>相反顺序</b>析构。这等价于 C++ 的 RAII，也对应 Java 的 try-with-resources 与 Python 的 <code>with</code>，但不需要调用方记得写。</p>
+<pre><code>struct Guard(&amp;'static str);
+
+impl Drop for Guard {
+    fn drop(&amp;mut self) {
+        println!("release {}", self.0);
+    }
+}
+
+fn main() {
+    let _a = Guard("a");
+    {
+        let _b = Guard("b");
+        println!("inner");
+    } // _b 在这里释放
+    let c = Guard("c");
+    drop(c); // 提前释放用 std::mem::drop
+    println!("end");
+} // _a 在这里释放
+// 输出：inner / release b / release c / end / release a</code></pre>
+<div class="tip">不能手动调用 <code>x.drop()</code>，要提前释放就用 <code>drop(x)</code>。<code>MutexGuard</code> 解锁、<code>File</code> 关闭、<code>Rc</code> 计数减一，全靠这套机制。</div>
+
+<h2>7. 模式匹配的常用写法</h2>
+<p>第 03 页讲了 <code>match</code> 的穷尽性。日常还会用到：范围与守卫（<code>if</code>）、<code>@</code> 绑定、<code>if let</code>，以及 <code>let else</code>（模式不匹配就提前离开，避免嵌套）。</p>
+<pre><code>fn classify(n: i32) -> &amp;'static str {
+    match n {
+        i32::MIN..=-1 => "neg",
+        0 => "zero",
+        x if x % 2 == 0 => "even", // 守卫：模式匹配后再加条件
+        _ => "odd",
+    }
+}
+
+fn parse_port(s: &amp;str) -> Option&lt;u16&gt; {
+    let Ok(p) = s.parse::&lt;u16&gt;() else {
+        return None; // let else：不匹配必须发散（return、break、panic）
+    };
+    Some(p)
+}
+
+fn main() {
+    println!("{} {} {}", classify(-5), classify(4), classify(7)); // neg even odd
+    println!("{:?} {:?}", parse_port("8080"), parse_port("x"));   // Some(8080) None
+
+    let msg = match 42u8 {
+        n @ 0..=9 => format!("small {n}"),   // @：匹配范围的同时绑定值
+        n @ 10..=99 => format!("mid {n}"),
+        n => format!("big {n}"),
+    };
+    println!("{msg}"); // mid 42
+
+    if let Some(p) = parse_port("80") {
+        println!("port {p}");
+    }
+}</code></pre>
+
+<h2>8. 小测验</h2>
+<div class="quiz" data-answer="2"><b>对 <code>let s = "héllo";</code> 执行 <code>&amp;s[0..2]</code> 会怎样？</b>
+<button class="btn opt" type="button">A. 返回 "hé"</button>
+<button class="btn opt" type="button">B. 返回 "h"，多出的字节被忽略</button>
+<button class="btn opt" type="button">C. 运行时 panic</button>
+<div class="qe">解析：切片下标是字节偏移。<code>é</code> 占两个字节（偏移 1 到 3），偏移 2 不是字符边界，所以运行时 panic。A 把下标当成字符数，B 的静默截断 Rust 不会做。需要按字符处理时用 <code>chars()</code>。</div></div>
+
+<div class="quiz" data-answer="1"><b>闭包 <code>move || name</code>（<code>name</code> 是 <code>String</code>，闭包体直接返回它）实现了哪个 trait？</b>
+<button class="btn opt" type="button">A. Fn，可以反复调用</button>
+<button class="btn opt" type="button">B. 只有 FnOnce，调用一次就把 name 移走了</button>
+<button class="btn opt" type="button">C. FnMut，因为用了 move</button>
+<div class="qe">解析：trait 取决于闭包体怎么使用捕获变量，而不是有没有 <code>move</code>。体内把 <code>name</code> 移出，第二次调用就没有值可以移了，所以只能是 <code>FnOnce</code>。<code>move</code> 只决定捕获方式（拿走所有权）。</div></div>
+
+<div class="quiz" data-answer="0"><b>同一个函数里先后声明 <code>let _a = Guard("a"); let _b = Guard("b");</code>，函数结束时的析构顺序是？</b>
+<button class="btn opt" type="button">A. 先 b 后 a（声明顺序的相反方向）</button>
+<button class="btn opt" type="button">B. 先 a 后 b</button>
+<button class="btn opt" type="button">C. 顺序不确定，由运行时决定</button>
+<div class="qe">解析：局部变量按声明顺序的逆序析构，这是语言规定的确定行为。后创建的值可能依赖先创建的值，所以要先释放。</div></div>
+
+<h2>9. 练习</h2>
+<details class="exercise"><summary>练习：写 <code>word_freq(text: &amp;str) -> Vec&lt;(String, usize)&gt;</code></summary>
+<p>统计词频，忽略大小写，结果按次数降序，次数相同按单词字典序升序。例如 <code>"a B b a c a"</code> 应得到 <code>[("a", 3), ("b", 2), ("c", 1)]</code>。要求用 entry API，不要对同一个键查找两次。</p>
+<details><summary>参考答案</summary>
+<pre><code>use std::collections::HashMap;
+
+fn word_freq(text: &amp;str) -> Vec&lt;(String, usize)&gt; {
+    let mut m: HashMap&lt;String, usize&gt; = HashMap::new();
+    for w in text.split_whitespace() {
+        *m.entry(w.to_lowercase()).or_insert(0) += 1;
+    }
+    let mut v: Vec&lt;_&gt; = m.into_iter().collect();
+    v.sort_by(|a, b| b.1.cmp(&amp;a.1).then(a.0.cmp(&amp;b.0)));
+    v
+}
+
+fn main() {
+    println!("{:?}", word_freq("a B b a c a")); // [("a", 3), ("b", 2), ("c", 1)]
+}</code></pre></details>
+</details>
+
+<h2>10. 小结</h2>
+<ul>
+<li><code>String</code> 拥有、<code>&amp;str</code> 借用，切片按字节；集合访问用 <code>get</code> 避免 panic，用 entry API 避免重复查找。</li>
+<li>闭包的 trait 由它如何使用捕获变量决定；可见性默认私有，<code>pub(crate)</code> 是库内共享的折中。</li>
+<li><code>From</code>、<code>Display</code>、<code>Default</code>、<code>Drop</code> 是让自定义类型“像标准库一样好用”的四个基本 trait，<code>Drop</code> 就是 Rust 的资源清理机制。</li>
+</ul>
+<p><b>下一步：</b>下一页把 Rust、Java、Python 在内存、类型、并发、性能与选型上做一次系统对照。</p>
+</main>
+<script src="assets/common.js"></script>
+</body></html>

@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>14 进阶阅读</title><link rel="stylesheet" href="assets/style.css">
+<style></style></head>
+<body><main>
+<span class="badge lv-adv">延伸 · 14</span>
+<h1>进阶阅读（Advanced Reading）</h1>
+<p class="lead">本课程不是 Rust 的全部。这一页告诉你课程没讲什么、下一步读什么，以及每个资源适合什么时候读。</p>
+
+<div class="card"><b>怎么用这一页</b>
+<ul>
+<li>先按“学习阶段”找到当前最缺的一块，再进对应链接，不要一次全读</li>
+<li>官方文档永远比二手教程新。语言和标准库细节有疑问时，先查官方</li>
+</ul>
+<p class="mut">所有链接整理于 2026-12，写入前逐个确认可访问。内容会随版本变化，以各站点当前版本为准。</p></div>
+
+<h2>1. 先读什么：官方与权威资料</h2>
+<table>
+<tr><th>资源</th><th>适合谁、什么时候读</th></tr>
+<tr><td><a href="https://doc.rust-lang.org/book/" rel="noopener">The Rust Programming Language（The Book）</a></td><td>系统通读一遍。本课程是它的“Java/Python 视角加迁移实战”补充，不是替代。</td></tr>
+<tr><td><a href="https://doc.rust-lang.org/rust-by-example/" rel="noopener">Rust by Example</a></td><td>喜欢先看代码再看解释的人，当速查手册用。</td></tr>
+<tr><td><a href="https://github.com/rust-lang/rustlings" rel="noopener">rustlings</a></td><td>读完 01 到 03B 后做。小练习由编译器报错驱动，练手感最直接。</td></tr>
+<tr><td><a href="https://exercism.org/tracks/rust" rel="noopener">Exercism Rust 路径</a></td><td>想要有人评审的练习题。</td></tr>
+<tr><td><a href="https://doc.rust-lang.org/std/" rel="noopener">标准库文档（std）</a></td><td>每天都会查。养成先看 trait 页面与示例的习惯，例如 <a href="https://doc.rust-lang.org/std/borrow/enum.Cow.html" rel="noopener">Cow</a>。</td></tr>
+<tr><td><a href="https://doc.rust-lang.org/cargo/" rel="noopener">The Cargo Book</a></td><td>做 workspace、feature、发布时查。配合课程第 07 页。</td></tr>
+<tr><td><a href="https://doc.rust-lang.org/rustdoc/" rel="noopener">rustdoc 手册</a></td><td>写库、写 doctest 与文档注释时读。</td></tr>
+<tr><td><a href="https://rust-lang.github.io/api-guidelines/" rel="noopener">Rust API Guidelines</a></td><td>设计公开 API 前读，命名、trait 实现与错误类型都有清单。</td></tr>
+<tr><td><a href="https://doc.rust-lang.org/edition-guide/" rel="noopener">Edition Guide</a></td><td>升级 edition 前读。</td></tr>
+</table>
+
+<h2>2. 深入进阶：课程只讲了入口的主题</h2>
+<table>
+<tr><th>主题</th><th>课程里的位置</th><th>继续读</th></tr>
+<tr><td>async 内部机制（Future、Pin、executor）</td><td>05 讲了用法，没有讲原理</td><td><a href="https://rust-lang.github.io/async-book/" rel="noopener">Asynchronous Programming in Rust</a>、<a href="https://tokio.rs/tokio/tutorial" rel="noopener">Tokio 教程</a></td></tr>
+<tr><td>unsafe 与内存模型</td><td>06 讲了边界与封装原则</td><td><a href="https://doc.rust-lang.org/nomicon/" rel="noopener">The Rustonomicon</a>、<a href="https://github.com/rust-lang/miri" rel="noopener">Miri</a>（在解释器里检测未定义行为）</td></tr>
+<tr><td>过程宏</td><td>06 只认识 derive 与过程宏</td><td><a href="https://github.com/dtolnay/proc-macro-workshop" rel="noopener">proc-macro-workshop</a></td></tr>
+<tr><td>所有权深度练习</td><td>02 讲规则</td><td><a href="https://rust-unofficial.github.io/too-many-lists/" rel="noopener">Learn Rust With Entirely Too Many Linked Lists</a></td></tr>
+<tr><td>语言细则</td><td>全课程</td><td><a href="https://doc.rust-lang.org/reference/" rel="noopener">The Rust Reference</a>、<a href="https://rust-lang.github.io/rfcs/" rel="noopener">RFC 列表</a>（想知道某特性为什么这样设计）</td></tr>
+<tr><td>Clippy 的每条 lint</td><td>07 讲了门禁</td><td><a href="https://rust-lang.github.io/rust-clippy/master/index.html" rel="noopener">Clippy lint 列表</a>，读解释本身就是学惯用法</td></tr>
+</table>
+
+<h2>3. 本课程没有覆盖的主题</h2>
+<p>下面这些在真实项目里会遇到，但课程没有讲。是有意取舍，不是遗漏：它们要么与“Python/Java 工程师做迁移”主线关系不大，要么需要单独一门课。</p>
+<table>
+<tr><th>主题</th><th>你什么时候会需要</th><th>入口</th></tr>
+<tr><td>日志与可观测性（<code>tracing</code>）</td><td>把服务（如 11 的 Axum 服务）放到生产前</td><td><a href="https://docs.rs/tracing" rel="noopener">tracing</a></td></tr>
+<tr><td>属性测试（<code>proptest</code>）</td><td>想用随机输入补强 09、10、13 里的一致性测试</td><td><a href="https://docs.rs/proptest" rel="noopener">proptest</a></td></tr>
+<tr><td>依赖安全与许可证</td><td>在 CI 里把关第三方 crate</td><td><a href="https://github.com/rustsec/rustsec" rel="noopener">cargo-audit（RustSec）</a>、<a href="https://github.com/EmbarkStudios/cargo-deny" rel="noopener">cargo-deny</a></td></tr>
+<tr><td>嵌入式与 <code>no_std</code></td><td>写没有操作系统的固件</td><td><a href="https://docs.rust-embedded.org/book/" rel="noopener">The Embedded Rust Book</a></td></tr>
+<tr><td>WebAssembly</td><td>把 Rust 编译到浏览器或边缘运行时</td><td><a href="https://developer.mozilla.org/en-US/docs/WebAssembly/Guides/Rust_to_Wasm" rel="noopener">MDN：Rust 到 Wasm</a></td></tr>
+<tr><td>PyO3 与 maturin 深入</td><td>做 09、13 之外更多的扩展</td><td><a href="https://pyo3.rs/" rel="noopener">PyO3 用户指南</a>、<a href="https://www.maturin.rs/" rel="noopener">maturin 文档</a></td></tr>
+</table>
+
+<h2>4. 一条建议的路线</h2>
+<div class="grid g3">
+<div class="card"><b>第 1 阶段：打牢基础</b><p>课程 01 到 04（含 03B）→ The Book 对应章节查漏 → rustlings 全部做完。</p></div>
+<div class="card"><b>第 2 阶段：能写真实代码</b><p>课程 05 到 07 → 选 09、10 中一个实验自己重做一遍（不看参考代码）→ 读 API Guidelines。</p></div>
+<div class="card"><b>第 3 阶段：落地与深入</b><p>课程 08、12 评估自己的项目 → 做 11 或 13 → 按需读 async-book、Rustonomicon。</p></div>
+</div>
+<div class="note">没有任何阅读清单能代替写代码。每读完一个资源，用它的内容改一个自己的小工具，比读完下一个资源更有效。</div>
+
+<h2>5. 小结</h2>
+<ul>
+<li>官方的 The Book、标准库文档与 Cargo Book 是主线，课程负责迁移实战。</li>
+<li>async 原理、unsafe、过程宏、可观测性与依赖安全是课程之外最值得补的几块。</li>
+<li>嵌入式与 WebAssembly 是独立方向，需要时再学。</li>
+</ul>
+<p><b>下一步：</b>回到 <a href="index.html">学习路线图</a>，挑一个与你项目最接近的实验动手。</p>
+</main>
+<script src="assets/common.js"></script>
+</body></html>

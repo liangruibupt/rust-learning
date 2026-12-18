@@ -128,3 +128,17 @@
 - 修改：给 5 个失败示例加了醒目标记，给 rayon 示例补依赖注释。
 - 工具链：cargo 1.100.1，edition 2021；依赖 tokio 1、thiserror 1、anyhow 1、rayon 1、serde_json 1、criterion 0.5、pyo3 0.23。
 - 未验证：maturin 打包与 Python 调用 `sum_squares`（页内写 14，手算 1+4+9 一致）；criterion 只验证能编译，未实际跑基准；Java/Python 对照块不在范围内。
+
+## 补充：03B 页（Rust Playground，stable，edition 2021）
+
+| 页 | 片段 | 结果 | 修复 |
+|---|---|---|---|
+| 03B | #1 `first_word` 与字符串切片 | 编译通过并运行，输出 `hello hello` / `6 5` | 无 |
+| 03B | #2 `Vec` 与 `HashMap` entry | 编译通过并运行，输出与页内注释一致 | 无 |
+| 03B | #3 闭包 `Fn` / `FnMut` / `FnOnce` | 编译通过并运行，输出 `30 / 6 / 3 / rust` | 无 |
+| 03B | #4 `mod` 与 `pub(crate)` | 编译通过并运行，输出 `12.57 7` | 无 |
+| 03B | #5 `From` / `Display` / `Default` / `AsRef` | 编译通过并运行，输出与页内注释一致 | 无 |
+| 03B | #6 `Drop` 顺序 | 编译通过并运行，输出顺序与页内注释一致 | 无 |
+| 03B | #7 模式匹配（守卫、`let else`、`@`） | 编译通过并运行，输出与页内注释一致 | 无 |
+| 03B | #8 练习参考答案 `word_freq` | 编译通过并运行，输出与页内注释一致 | 无 |
+| 03B | 三语对照中的 Java / Python / Rust 片段 | 未验证（Rust 片段无 `main`，是 #2 的子集；Java / Python 不在范围内） | 无 |
